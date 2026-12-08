@@ -457,3 +457,74 @@ def forest_plot(res: pd.DataFrame, threshold: float, title: str, subtitle: str, 
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=2, fontsize=9)
     fig.tight_layout()
     save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Phase 6 figures
+# ---------------------------------------------------------------------------
+def reconciliation_plot(recon: pd.DataFrame, title: str, xlabel: str, path: Path) -> None:
+    """Estimates with intervals: estimator block on top (primary highlighted), DiD context block below a divider.
+
+    recon columns: block, method, key, estimate, ci_lo, ci_hi (estimator rows first, then DiD rows).
+    """
+    est = recon[recon["key"].str.startswith("did") == False]  # noqa: E712
+    did_rows = recon[recon["key"].str.startswith("did")]
+    n = len(est) + len(did_rows) + 1
+    fig, ax = plt.subplots(figsize=(9.5, 0.55 * n + 1.8))
+    ax.axvline(0, color="#BBBBBB", linewidth=1)
+    yticks, ylabels = [], []
+    for i, r in enumerate(est.itertuples()):
+        y = n - 1 - i
+        primary = r.key == "aipw_att"
+        color = INK if primary else MUTED
+        ax.hlines(y, r.ci_lo, r.ci_hi, color=color, linewidth=2.4 if primary else 1.6)
+        ax.scatter([r.estimate], [y], s=90 if primary else 46, color=color, edgecolor="white", linewidth=1.2,
+                   zorder=3)
+        ax.text(r.ci_hi, y + 0.18, f" {r.estimate:+.3f}", color=INK, fontsize=9,
+                fontweight="bold" if primary else "normal", va="bottom")
+        yticks.append(y)
+        ylabels.append(r.method)
+    div = n - 1 - len(est) + 0.5
+    ax.axhline(div, color="#999999", linestyle="--", linewidth=1)
+    ax.text(0.01, div - 0.12, "DiD estimates: supporting context with a placebo pre-trend, not formal bounds",
+            transform=ax.get_yaxis_transform(), fontsize=8.5, color="#555555", va="top")
+    for j, r in enumerate(did_rows.itertuples()):
+        y = div - 1.0 - j
+        ax.hlines(y, r.ci_lo, r.ci_hi, color=MUTED, linewidth=1.6, linestyle=(0, (4, 2)))
+        ax.scatter([r.estimate], [y], s=52, marker="D", facecolor="white", edgecolor=MUTED, linewidth=1.5, zorder=3)
+        ax.text(r.ci_hi, y + 0.18, f" {r.estimate:+.3f}", color="#555555", fontsize=9, va="bottom")
+        yticks.append(y)
+        ylabels.append(r.method)
+    ax.set_yticks(yticks, ylabels)
+    for lbl in ax.get_yticklabels():
+        if lbl.get_text().startswith("AIPW (ATT"):
+            lbl.set_fontweight("bold")
+            lbl.set_color(INK)
+    ax.set_ylim(div - len(did_rows) - 0.6, n - 0.4)
+    ax.set_xlabel(xlabel)
+    ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+    save(fig, path)
+
+
+def observed_vs_counterfactual(obs: float, obs_ci: tuple[float, float], cf: float, cf_ci: tuple[float, float],
+                               title: str, xlabel: str, path: Path) -> None:
+    """Observed mean vs AIPW counterfactual mean for included exposed users, with intervals."""
+    fig, ax = plt.subplots(figsize=(8.5, 2.9))
+    rows = [("Observed, included exposed users", obs, obs_ci, COLORS[1], "-"),
+            ("Counterfactual Y(0), same users (AIPW)", cf, cf_ci, "white", (0, (4, 2)))]
+    for i, (label, v, ci, face, ls) in enumerate(rows):
+        y = 1 - i
+        ax.hlines(y, ci[0], ci[1], color=COLORS[1], linewidth=1.8, linestyle=ls)
+        ax.scatter([v], [y], s=80, facecolor=face, edgecolor=COLORS[1], linewidth=1.8, zorder=3)
+        ax.text(ci[1], y, f"  {v:.2f} ({ci[0]:.2f} to {ci[1]:.2f})", va="center", fontsize=9, color=INK)
+    ax.set_yticks([1, 0], [r[0] for r in rows])
+    lo = min(obs_ci[0], cf_ci[0])
+    hi = max(obs_ci[1], cf_ci[1])
+    pad = (hi - lo) * 0.6 + 0.05
+    ax.set_xlim(lo - pad * 0.3, hi + pad)
+    ax.set_ylim(-0.6, 1.6)
+    ax.set_xlabel(xlabel)
+    ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+    save(fig, path)

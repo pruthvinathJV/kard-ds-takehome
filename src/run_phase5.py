@@ -21,12 +21,16 @@ from scipy import stats
 from src import config, data, diagnostics, estimators, features, plots, propensity
 from src.guards import require, require_max_rel_day
 from src.run_phase1 import md_table
+from src.run_phase2 import daily_curves, spike_start
 from src.run_phase4 import run_attempt
 
 OUT = config.OUTPUTS / "phase5"
 REPORT = config.REPORTS / "phase5_gate.md"
 SPEC_JSON = config.OUTPUTS / "phase4" / "model_spec.json"
 KNOWN_EFFECT_TAU = 2.0          # code-check constant set by the analysis lead (not a threshold)
+# Abadie-Imbens SE calibration, cited from the Round C internal review simulation
+# (reviews/round_C_review.md: 400 replications, n = 2,000): SE/SD and coverage ranges.
+AI_SIM = {"se_sd": (0.96, 1.06), "coverage_pct": (91.2, 97.5), "reps": 400, "n": 2000}
 SCORE = "prior_engagement_score"
 Z = stats.norm.ppf(0.5 + config.CI_LEVEL / 2)
 METHOD_LABELS = {
@@ -147,7 +151,7 @@ def run_version(pi: dict, v: dict, thr_att: float, thr_atc: float) -> tuple[pd.D
     t = pf["exposed"].to_numpy(dtype=int)
     r = estimators.estimate_all(pf, t, y, v["spec"], v["outcome_cols"], pi["y_pre_spike"], pi["y_pre_base"])
     boot, runtime = estimators.bootstrap(pf, t, y, v["spec"], v["outcome_cols"], n_boot=config.N_BOOT,
-                                         seed=config.SEED)
+                                         seed=config.SEED, y_pre_spike=pi["y_pre_spike"], y_pre_base=pi["y_pre_base"])
     naive_ci = estimators.did(t, y, np.zeros_like(y))
     rows = []
     for key in ["aipw_att", "ipw_att", "reg_adj_att", "matching", "did_spike", "did_baseline", "naive", "aipw_atc"]:
@@ -164,6 +168,17 @@ def run_version(pi: dict, v: dict, thr_att: float, thr_atc: float) -> tuple[pd.D
         rows.append({"version": v["label"], "role": v["role"], "method": METHOD_LABELS[key], "key": key,
                      "estimate": est, "ci_lo": lo, "ci_hi": hi, "se": se, "interval": how, "threshold": thr,
                      "abs_over_threshold": abs(est) / thr, "result": "PASS" if abs(est) <= thr else "FAIL"})
+    full = []
+    for key, ypre in [("did_spike", pi["y_pre_spike"]), ("did_baseline", pi["y_pre_base"])]:
+        f = estimators.did(t, y, ypre)                     # full untrimmed sample (superseded clarification (d))
+        cur = r[key]
+        full.append({"version": v["label"], "method": METHOD_LABELS[key], "key": key,
+                     "att_trimmed_estimate": cur["estimate"], "att_trimmed_ci_lo": cur["estimate"] - Z * cur["se"],
+                     "att_trimmed_ci_hi": cur["estimate"] + Z * cur["se"],
+                     "full_sample_estimate": f["estimate"], "full_sample_ci_lo": f["estimate"] - Z * f["se"],
+                     "full_sample_ci_hi": f["estimate"] + Z * f["se"],
+                     "n_exposed_dropped": int(((t == 1) & ~r["design"]["keep_att"]).sum())})
+    r["did_compare"] = pd.DataFrame(full)
     return pd.DataFrame(rows), r, boot, runtime
 
 
@@ -263,10 +278,15 @@ squared terms, one-hot categoricals, index_week), fixed SMD denominators from th
 
 {md_table(tbl_with)}
 
-The ATC row uses its own threshold, {config.PLACEBO_MAX_ABS_SD} x SD of the placebo outcome among unexposed users = {thr_atc:.3f}; it is
-secondary and does not enter the decision. Matching: {m_w['n_matched']:,} of {m_w['n_eligible']:,} eligible exposed users matched;
+The ATC row uses its own threshold, {config.PLACEBO_MAX_ABS_SD} x SD of the placebo outcome among unexposed users = {thr_atc:.3f}
+(Change Log clarification (c), non-gating); against the exposed-SD threshold ({thr:.3f}) it is at
+{abs(w.loc['aipw_atc', 'estimate']) / thr:.2f} of the threshold. Matching and regression adjustment use the ATT-trimmed exposed population, the
+same as AIPW and IPW (clarification (a)). Matching: {m_w['n_matched']:,} of {m_w['n_eligible']:,} eligible exposed users matched;
 {m_w['n_unmatched_caliper']} unmatched because of the caliper ({config.MATCH_CALIPER_SD_LOGIT} x SD of logit e = {m_w['caliper_logit']:.4f});
 {m_w['n_trimmed']} removed earlier by ATT trimming; {m_w['n_controls_used']:,} distinct controls used, maximum reuse {m_w['max_reuse']}.
+The matching SE uses the Abadie-Imbens (2006) form, which treats e(x) as known rather than estimated (clarification (e));
+the internal review's simulation ({AI_SIM['reps']} replications, n = {AI_SIM['n']:,}, overlap similar to this design) found SE/SD
+{AI_SIM['se_sd'][0]:.2f} to {AI_SIM['se_sd'][1]:.2f} and 95% interval coverage {AI_SIM['coverage_pct'][0]:.1f}% to {AI_SIM['coverage_pct'][1]:.1f}%.
 
 ## 4. Placebo results, without prior_engagement_score (diagnostic)
 
@@ -304,13 +324,18 @@ model or the propensity model is misspecified).
 
 ## 6. Bootstrap
 
-Full pipeline per replicate: stratified resample within exposed and within unexposed users, refit of the propensity
+Full pipeline per replicate: stratified resample within exposed and within unexposed users (Change Log clarification
+(b)), refit of the propensity
 model (spline knots recomputed) and of the outcome models, trimming and weights reapplied. {config.N_BOOT} replicates per
 version, seed {config.SEED}, replicate seeds from `SeedSequence(seed).spawn(n)` (results do not depend on the number of
 workers). Wall-clock runtime is machine-dependent, so it is written to `outputs/phase5/runtime_log.json` rather than
 to this report (keeps the report byte-reproducible).
-Failed replicates: {boot_fail['with score']} and {boot_fail['without score']}. Matching uses Abadie-Imbens SEs, not the bootstrap; DiD uses
-Welch SEs on change scores.
+Failed replicates: {boot_fail['with score']} and {boot_fail['without score']}. Each replicate also records the counterfactual mean for
+included exposed users (mean Y among them minus the AIPW ATT), the relative lift, the paired differences AIPW minus IPW
+and AIPW minus regression adjustment, and both DiD estimates, so Phase 6 takes every derived CI from the same
+replicates (Change Log, estimator agreement and relative lift). Matching uses Abadie-Imbens SEs, not the bootstrap
+(plan Locked Decision 3). DiD intervals in this report use Welch SEs on change scores, unweighted, on the ATT-trimmed
+population (plan Change Log 2026-12-08, superseding clarification (d)).
 
 ## 7. Limitations (plan Section 11.2)
 
@@ -320,8 +345,16 @@ Welch SEs on change scores.
   would fail by design.
 - The placebo outcome window (days -14 to -8) lies before the real spike; the real outcome follows it, where the spike's
   fade (regression to the mean) is largest.
-- DiD is a bound, not a rejected method. Spike-anchored placebo DiD: {w.loc['did_spike', 'estimate']:+.3f}; baseline-anchored:
-  {w.loc['did_baseline', 'estimate']:+.3f}. On the real outcome, spike-anchored DiD likely understates the effect (plan Section 11.3).
+- DiD is supporting context, not a formal lower bound or bracket (plan Change Log, interpretation rule 3). Spike-anchored placebo DiD: {w.loc['did_spike', 'estimate']:+.3f} ({w.loc['did_spike', 'ci_lo']:+.3f} to
+  {w.loc['did_spike', 'ci_hi']:+.3f}); baseline-anchored: {w.loc['did_baseline', 'estimate']:+.3f} ({w.loc['did_baseline', 'ci_lo']:+.3f} to {w.loc['did_baseline', 'ci_hi']:+.3f}).
+  {"Both placebo DiD estimates have CIs excluding zero (" + f"{w.loc['did_spike', 'estimate']:+.2f}, {w.loc['did_baseline', 'estimate']:+.2f}" + "), which indicates a pre-trend: exposed users' activity was already growing faster before the placebo index (Phase 2 pre-spike trend " + f"{ctx['trend_exposed']:+.3f} vs {ctx['trend_unexposed']:+.3f}" + " sessions/day per week). The real DiD estimates will carry this differential trend, so they are reported as supporting context, not as bounds; the Phase 6 reconciliation states this next to each DiD row." if (w.loc['did_spike', 'ci_lo'] > 0 and w.loc['did_baseline', 'ci_lo'] > 0) else "The placebo DiD intervals do not both exclude zero."}
+  Plan Section 11.3 expected the spike-anchored DiD to understate the effect; given this pre-trend it is not treated as a
+  clean lower bound.
+- **DiD population change (the only intended change to Phase 5 numbers).** The Change Log entry superseding
+  clarification (d) moves DiD to the ATT-trimmed population ({int(ctx['did_cmp']['n_exposed_dropped'].iloc[0])} exposed users dropped in the with-score
+  design). With-score values, ATT-trimmed vs the superseded full-sample values:
+  {"; ".join(f"{r.method} {r.att_trimmed_estimate:+.3f} ({r.att_trimmed_ci_lo:+.3f} to {r.att_trimmed_ci_hi:+.3f}) vs {r.full_sample_estimate:+.3f} ({r.full_sample_ci_lo:+.3f} to {r.full_sample_ci_hi:+.3f})" for r in ctx['did_cmp'][ctx['did_cmp']['version'] == 'with score'].itertuples())}.
+  Every other Phase 5 number is unchanged. File: `outputs/phase5/did_population_comparison.csv`.
 - The pass rule is the threshold, not the CI (plan Section 11): with n = 5,000 an interval can exclude zero for a trivially
   small bias. {"; ".join(f"{METHOD_LABELS[k]}: interval {w.loc[k, 'ci_lo']:+.3f} to {w.loc[k, 'ci_hi']:+.3f} excludes zero, estimate at {w.loc[k, 'abs_over_threshold']:.2f} of the threshold" for k in gated if w.loc[k, 'ci_lo'] > 0 or w.loc[k, 'ci_hi'] < 0) or "No gated interval excludes zero"} (with-score version).
 - Methods that fail the placebo stay in the Phase 6 reconciliation table, labeled as failing.{(" Failing here (with score): " + ", ".join(fails_with) + ".") if fails_with else " None of the six gated methods fails in the with-score version (the naive reference fails, as expected)."}
@@ -331,7 +364,7 @@ Welch SEs on change scores.
 {decision}
 
 Files: `outputs/phase5/placebo_results.csv`, `placebo_design_balance.csv`, `known_effect_check.csv`, `placebo_windows.csv`,
-`placebo_firewall.csv`, `matching_details.csv`, `bootstrap_with_score.csv`, `bootstrap_without_score.csv`,
+`placebo_firewall.csv`, `matching_details.csv`, `did_population_comparison.csv`, `bootstrap_with_score.csv`, `bootstrap_without_score.csv`,
 `placebo_forest.png`, `phase5_summary.json`, `runtime_log.json`.
 
 **No real outcome (day 0 onward) has been accessed.**
@@ -372,6 +405,7 @@ def main() -> None:
     thr_atc = config.PLACEBO_MAX_ABS_SD * sd_unexposed
 
     results, known, design_rows, match, runtime, boot_fail, linear, score_smd = [], [], [], {}, {}, {}, [], {}
+    did_cmp = []
     for v in versions(spec):
         des = design_summary(pf, v["spec"])
         design_rows += design_row(v["label"], des)
@@ -383,11 +417,14 @@ def main() -> None:
         results.append(res)
         known.append(known_effect(pi, v, r))
         match[v["label"]] = r["matching"]
+        did_cmp.append(r["did_compare"])
         runtime[v["label"]] = rt
         boot_fail[v["label"]] = int(boot["failed"].sum())
         boot.to_csv(OUT / f"bootstrap_{v['label'].replace(' ', '_')}.csv", index=False)
         print(f"  {v['label']}: AIPW {r['aipw_att']:+.3f}, bootstrap {rt:.1f} s")
     results = pd.concat(results, ignore_index=True)
+    did_cmp = pd.concat(did_cmp, ignore_index=True)
+    did_cmp.to_csv(OUT / "did_population_comparison.csv", index=False)
     known = pd.concat(known, ignore_index=True)
     design_tbl = pd.DataFrame(design_rows)
 
@@ -424,10 +461,13 @@ def main() -> None:
         f"outcome among exposed users. Bars: {100 * config.CI_LEVEL:.0f}% intervals.",
         OUT / "placebo_forest.png")
 
+    trend = spike_start(daily_curves(pre, exposure))[0].set_index("exposed")
     ctx = {"results": results, "known": known, "design_tbl": design_tbl, "thr_att": thr_att, "thr_atc": thr_atc,
            "sd_exposed": sd_exposed, "phase4_pass": phase4_pass, "match": match, "runtime": runtime,
            "boot_failures": boot_fail, "firewall": pi["firewall"], "windows": window_table(),
-           "placebo_dependent": placebo_dependent, "linear_feats": linear, "score_smd": score_smd}
+           "placebo_dependent": placebo_dependent, "linear_feats": linear, "score_smd": score_smd, "did_cmp": did_cmp,
+           "trend_exposed": float(trend.loc[1, "baseline_trend_per_week"]),
+           "trend_unexposed": float(trend.loc[0, "baseline_trend_per_week"])}
     write_report(ctx)
     print(f"Phase 5: AIPW placebo {'PASS' if aipw_pass else 'FAIL'} ({w.loc['aipw_att', 'estimate']:+.3f} vs "
           f"{thr_att:.3f}); Phase 4 {'PASS' if phase4_pass else 'FAIL'}; primary: "

@@ -1,0 +1,105 @@
+# Phase 6 Dry Run (placebo outcome)
+
+**DRY RUN.** Placebo features and placebo outcome from Phase 5 replace the real inputs. No real outcome (day 0 onward) has been accessed.
+
+Outcome: placebo outcome, total sessions, days -14 to -8. Plan reference: Section 12 (Phase 6) and the Change Log entries of 2026-12-08
+(implementation clarifications (a) to (e); estimator agreement and relative lift).
+
+## 1. Gate statement
+
+| Prerequisite | Result |
+|---|---|
+| Phase 4 ATT design gate (recomputed on the real features) | PASS |
+| Phase 4 ATC design gate (recomputed) | PASS |
+| Phase 5: AIPW confirmed as primary (placebo -0.082 vs threshold 0.974) | YES |
+
+Estimand: **ATT**. ATT trimming drops 9 of 2,825 exposed users (0.32%); 2,816 are
+included. The estimates follow the pre-registered pipeline (`outputs/phase4/model_spec.json`, `src/estimators.py`).
+
+## 2. Primary result
+
+**AIPW ATT: -0.082 sessions per included exposed user over the 7-day window (95% CI -0.460 to +0.280; bootstrap percentile,
+1000 replicates, full refit, group-stratified, seed 20261208).**
+
+## 3. Secondary result
+
+AIPW ATC: +0.004 sessions per included unexposed user (95% CI -0.218 to +0.247). ATC trimming drops 6 of 2,175 unexposed users (0.28%).
+
+## 4. Reconciliation (supporting estimates)
+
+| block | method | estimate | ci_95 | interval | adjusts_for | placebo_note |
+|---|---|---|---|---|---|---|
+| estimators | Naive difference | +5.990 | +5.492 to +6.488 | Welch SE | nothing (difference in means) | Phase 5 placebo +5.990: FAIL |
+| estimators | Regression adjustment (ATT) | +0.221 | -0.125 to +0.558 | bootstrap percentile, 1000 replicates | pre-period features and index week, through a linear outcome model fit on unexposed users | Phase 5 placebo +0.221: PASS |
+| estimators | Matching 1:1 on logit e, caliper (ATT) | -0.050 | -0.604 to +0.504 | Abadie-Imbens SE | propensity score e(x) from the pre-period features: nearest unexposed user on logit e | Phase 5 placebo -0.050: PASS |
+| estimators | IPW, ATT weights | -0.331 | -0.954 to +0.068 | bootstrap percentile, 1000 replicates | propensity score e(x): unexposed users weighted by e/(1-e) | Phase 5 placebo -0.331: PASS |
+| estimators | AIPW (ATT, primary) | -0.082 | -0.460 to +0.280 | bootstrap percentile, 1000 replicates | both: propensity weights and the linear outcome model (doubly robust) | Phase 5 placebo -0.082: PASS |
+| DiD, supporting context | DiD, spike-anchored (supporting context) | +0.353 | +0.032 to +0.674 | Welch SE | stable user differences, using the sum over days -21 to -15 as the pre value; no covariates; ATT-trimmed population | Phase 5 placebo +0.353: PASS; placebo interval +0.032 to +0.674 indicates a pre-trend this estimate carries; not a formal bound |
+| DiD, supporting context | DiD, baseline-anchored (supporting context) | +0.471 | +0.165 to +0.777 | Welch SE | stable user differences, using 7 x the mean of days -28 to -20 as the pre value; no covariates; ATT-trimmed population | Phase 5 placebo +0.471: PASS; placebo interval +0.165 to +0.777 indicates a pre-trend this estimate carries; not a formal bound |
+
+Matching: 2,816 of 2,816 eligible exposed users matched; 0 unmatched because of the caliper
+(0.2 x SD of logit e = 0.1814); 1,168 distinct controls, maximum reuse 33. The matching SE
+uses the Abadie-Imbens (2006) form, which treats e(x) as known (Change Log clarification (e)). Matching and regression
+adjustment use the ATT-trimmed exposed population (clarification (a)). The DiD estimates are unweighted, on the same
+ATT-trimmed population, with Welch SEs (Change Log entry superseding clarification (d)).
+
+**DiD caveat (Change Log interpretation rule 3).** The DiD estimates are supporting context, not a formal lower bound or
+bracket. On the ATT-trimmed population, the Phase 5 placebo DiD estimates were +0.35 (spike-anchored,
++0.032 to +0.674) and +0.47 (baseline-anchored, +0.165 to +0.777); on the
+full sample they were +0.35 and +0.48. Both intervals exclude zero, which indicates a
+pre-trend: the DiD estimates carry a differential trend between groups. They are not tested for agreement (Change Log).
+The result to cite is the primary AIPW estimate with its interval: -0.082 (95% CI -0.460 to +0.280).
+
+Figure: `outputs/phase6_dryrun/reconciliation.png`.
+
+## 5. Estimator agreement (Change Log, fixed before unlock)
+
+| comparison | difference | ci_95 | test | result |
+|---|---|---|---|---|
+| AIPW minus IPW, ATT weights | +0.249 | +0.048 to +0.668 | paired bootstrap of the difference (same replicates) | disagree |
+| AIPW minus Regression adjustment (ATT) | -0.303 | -0.538 to -0.094 | paired bootstrap of the difference (same replicates) | disagree |
+| AIPW minus Matching 1:1 on logit e, caliper (ATT) | -0.032 | -0.702 to +0.638 | z-test, sqrt(SE_AIPW^2 + SE_match^2); z = -0.09; lenient (ignores positive correlation) | agree |
+
+2 of 3 comparisons disagree. Rule: a comparison disagrees if its 95% interval excludes zero (bootstrap)
+or abs(z) > 1.96 (matching, lenient). Per plan Section 12, a disagreement is investigated (functional form, overlap,
+influential weights) and reported; the primary estimator is not switched.
+
+## 6. Lifts
+
+| Quantity | Estimate | 95% CI (same bootstrap replicates) |
+|---|---|---|
+| Absolute lift (AIPW ATT), sessions per included exposed user over the 7-day window | -0.082 | -0.460 to +0.280 |
+| Observed mean Y, included exposed users | 20.385 | 19.974 to 20.735 |
+| Counterfactual mean Y(0), same users (observed mean minus ATT) | 20.468 | 19.966 to 20.967 |
+| Relative lift, ATT / counterfactual mean | -0.40% | -2.22% to +1.39% |
+| Total incremental sessions, ATT x 2,816 included exposed users | -232 | -1,295 to +789 |
+
+The incremental-sessions interval scales the ATT interval by the fixed included count. Figure:
+`outputs/phase6_dryrun/observed_vs_counterfactual.png`.
+
+## 7. Dry-run check: reproduction of Phase 5
+
+Every placebo number from the same estimation code, compared with `outputs/phase5/placebo_results.csv` (with-score
+version). Largest absolute difference across estimates and interval bounds: 0.0e+00.
+
+| method | phase5_estimate | phase6_estimate | max_abs_diff |
+|---|---|---|---|
+| Naive difference | +5.9898 | +5.9898 | 0.0e+00 |
+| Regression adjustment (ATT) | +0.2208 | +0.2208 | 0.0e+00 |
+| Matching 1:1 on logit e, caliper (ATT) | -0.0501 | -0.0501 | 0.0e+00 |
+| IPW, ATT weights | -0.3310 | -0.3310 | 0.0e+00 |
+| AIPW (ATT, primary) | -0.0824 | -0.0824 | 0.0e+00 |
+| DiD, spike-anchored (supporting context) | +0.3530 | +0.3530 | 0.0e+00 |
+| DiD, baseline-anchored (supporting context) | +0.4710 | +0.4710 | 0.0e+00 |
+| AIPW (ATC, secondary) | +0.0040 | +0.0040 | 0.0e+00 |
+
+## Files
+
+`outputs/phase6_dryrun/`: reconciliation.csv, agreement.csv, lifts.json, bootstrap.csv, matching.json,
+reconciliation.png, observed_vs_counterfactual.png, runtime_log.json (wall-clock, machine-dependent).
+
+Interpretation rules (plan Change Log, fixed before unlock): the with-score AIPW ATT is the primary result; the
+without-score ATT (Phase 7) is an upper reference; the DiD estimates are supporting context with the pre-trend caveat;
+the primary interval, not only gate results, is what gets cited.
+
+No real outcome (day 0 onward) has been accessed.

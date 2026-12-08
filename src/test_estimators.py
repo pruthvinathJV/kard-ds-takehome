@@ -95,6 +95,28 @@ def test_did_parallel_trends():
     assert abs(est.naive(t, y) - TAU) > 2.0
 
 
+def test_did_population_mask():
+    rng = np.random.default_rng(4)
+    t = np.r_[np.ones(50, int), np.zeros(50, int)]
+    y, y_pre = rng.normal(size=100), rng.normal(size=100)
+    keep = np.ones(100, bool)
+    keep[:5] = False                                  # drop 5 exposed users
+    r = est.did(t, y, y_pre, keep=keep)
+    dy = y - y_pre
+    assert abs(r["estimate"] - (dy[5:50].mean() - dy[50:].mean())) < 1e-12
+
+
+def test_bootstrap_records_derived_quantities():
+    f, t, y = make_data(n=1200, seed=9)
+    ypre = y * 0.5
+    b, _ = est.bootstrap(f, t, y, SPEC, COLS, n_boot=10, seed=3, n_jobs=1, y_pre_spike=ypre, y_pre_base=ypre)
+    assert np.allclose(b["cf_mean_att"], b["mean_y_exposed_kept"] - b["aipw_att"])
+    assert np.allclose(b["rel_lift"], b["aipw_att"] / b["cf_mean_att"])
+    assert np.allclose(b["diff_aipw_ipw"], b["aipw_att"] - b["ipw_att"])
+    assert np.allclose(b["diff_aipw_ra"], b["aipw_att"] - b["reg_adj_att"])
+    assert b["did_spike"].notna().all() and (b["failed"] == 0).all()
+
+
 def test_caliper_counts_unmatched():
     f, t, y = make_data()
     r = est.match_att(f, t, y, SPEC, caliper_sd=1e-6)

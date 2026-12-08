@@ -181,15 +181,19 @@ def match_att(feat: pd.DataFrame, t, y, spec: dict, design: dict | None = None,
             "caliper_logit": float(caliper)}
 
 
-def did(t, y, y_pre) -> dict:
-    """Two-group difference-in-differences on change scores, with a Welch standard error.
+def did(t, y, y_pre, keep=None) -> dict:
+    """Two-group difference-in-differences on change scores, unweighted, with a Welch standard error.
 
-    tau = mean_{exposed}(Y - Y_pre) - mean_{controls}(Y - Y_pre). Y_pre is supplied by the
-    caller: the sum over the spike-anchored pre window, or 7 times the baseline mean.
+    tau = mean_{exposed in population}(Y - Y_pre) - mean_{controls in population}(Y - Y_pre).
+    Y_pre is supplied by the caller: the sum over the spike-anchored pre window, or 7 times
+    the baseline mean. keep is the population mask; the pipeline passes the ATT trimming
+    mask, so DiD uses the same ATT-trimmed population as every other ATT estimator (plan
+    Change Log 2026-12-08, superseding clarification (d)). keep=None uses every user.
     """
     t = np.asarray(t, dtype=int)
     dy = np.asarray(y, dtype=float) - np.asarray(y_pre, dtype=float)
-    a, b = dy[t == 1], dy[t == 0]
+    m = np.ones(len(t), bool) if keep is None else np.asarray(keep, bool)
+    a, b = dy[m & (t == 1)], dy[m & (t == 0)]
     return {"estimate": float(a.mean() - b.mean()),
             "se": float(np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b)))}
 
@@ -212,17 +216,26 @@ def estimate_all(feat: pd.DataFrame, t, y, spec: dict, outcome_cols: list[str],
         "design": d,
     }
     if y_pre_spike is not None:
-        out["did_spike"] = did(t, y, y_pre_spike)
+        out["did_spike"] = did(t, y, y_pre_spike, keep=d["keep_att"])
     if y_pre_base is not None:
-        out["did_baseline"] = did(t, y, y_pre_base)
+        out["did_baseline"] = did(t, y, y_pre_base, keep=d["keep_att"])
     return out
 
 
 BOOT_COLS = ["ipw_att", "reg_adj_att", "aipw_att", "aipw_atc"]
+# Recorded in every replicate as well (plan Change Log, estimator agreement and relative lift):
+#   mean_y_exposed_kept  mean Y among included (ATT-kept) exposed users
+#   n_exposed_kept       number of included exposed users
+#   cf_mean_att          counterfactual mean = mean_y_exposed_kept - aipw_att
+#   rel_lift             aipw_att / cf_mean_att
+#   diff_aipw_ipw, diff_aipw_ra   paired differences for the agreement tests
+#   did_spike, did_baseline       DiD estimates on the ATT-trimmed population (when pre values are supplied)
+EXTRA_COLS = ["mean_y_exposed_kept", "n_exposed_kept", "cf_mean_att", "rel_lift", "diff_aipw_ipw", "diff_aipw_ra",
+              "did_spike", "did_baseline"]
 
 
 def _one_replicate(feat: pd.DataFrame, t: np.ndarray, y: np.ndarray, spec: dict, outcome_cols: list[str],
-                   seed: np.random.SeedSequence) -> dict:
+                   seed: np.random.SeedSequence, y_pre_spike=None, y_pre_base=None) -> dict:
     """Stratified resample (within exposed and within unexposed), then refit the full pipeline."""
     rng = np.random.default_rng(seed)
     i1, i0 = np.flatnonzero(t == 1), np.flatnonzero(t == 0)
@@ -230,26 +243,45 @@ def _one_replicate(feat: pd.DataFrame, t: np.ndarray, y: np.ndarray, spec: dict,
     fb, tb, yb = feat.iloc[idx].reset_index(drop=True), t[idx], y[idx]
     try:
         d = fit_design(fb, tb, spec)
-        return {"ipw_att": ipw_att(fb, tb, yb, spec, design=d),
-                "reg_adj_att": reg_adj_att(fb, tb, yb, outcome_cols, keep=d["keep_att"]),
-                "aipw_att": aipw_att(fb, tb, yb, spec, outcome_cols, design=d),
-                "aipw_atc": aipw_atc(fb, tb, yb, spec, outcome_cols, design=d), "failed": 0}
+        out = {"ipw_att": ipw_att(fb, tb, yb, spec, design=d),
+               "reg_adj_att": reg_adj_att(fb, tb, yb, outcome_cols, keep=d["keep_att"]),
+               "aipw_att": aipw_att(fb, tb, yb, spec, outcome_cols, design=d),
+               "aipw_atc": aipw_atc(fb, tb, yb, spec, outcome_cols, design=d), "failed": 0}
+        k1 = d["keep_att"] & (tb == 1)
+        out["mean_y_exposed_kept"] = float(yb[k1].mean())
+        out["n_exposed_kept"] = int(k1.sum())
+        out["cf_mean_att"] = out["mean_y_exposed_kept"] - out["aipw_att"]
+        out["rel_lift"] = out["aipw_att"] / out["cf_mean_att"]
+        out["diff_aipw_ipw"] = out["aipw_att"] - out["ipw_att"]
+        out["diff_aipw_ra"] = out["aipw_att"] - out["reg_adj_att"]
+        k = d["keep_att"]
+        out["did_spike"] = did(tb, yb, y_pre_spike[idx], keep=k)["estimate"] if y_pre_spike is not None else np.nan
+        out["did_baseline"] = did(tb, yb, y_pre_base[idx], keep=k)["estimate"] if y_pre_base is not None else np.nan
+        return out
     except Exception:  # noqa: BLE001  (record the failure, never drop it silently)
-        return {**{c: np.nan for c in BOOT_COLS}, "failed": 1}
+        return {**{c: np.nan for c in BOOT_COLS + EXTRA_COLS}, "failed": 1}
 
 
 def bootstrap(feat: pd.DataFrame, t, y, spec: dict, outcome_cols: list[str], n_boot: int = config.N_BOOT,
-              seed: int = config.SEED, n_jobs: int = -1) -> tuple[pd.DataFrame, float]:
+              seed: int = config.SEED, n_jobs: int = -1, y_pre_spike=None,
+              y_pre_base=None) -> tuple[pd.DataFrame, float]:
     """Full-pipeline bootstrap (propensity and outcome models refit in every replicate).
 
     Replicate seeds come from SeedSequence(seed).spawn(n_boot), so results do not depend on
-    n_jobs. Returns the replicate table and the runtime in seconds.
+    n_jobs. Each replicate records the four estimators plus EXTRA_COLS (counterfactual mean,
+    relative lift, paired differences, and the DiD bounds when y_pre arrays are given), so
+    every derived quantity's CI comes from the same replicates. Returns the replicate table
+    and the runtime in seconds.
     """
     feat, t, y = _arrays(feat, t, y)
+    yps = None if y_pre_spike is None else np.asarray(y_pre_spike, dtype=float)
+    ypb = None if y_pre_base is None else np.asarray(y_pre_base, dtype=float)
     seeds = np.random.SeedSequence(seed).spawn(n_boot)
     start = time.perf_counter()
-    reps = Parallel(n_jobs=n_jobs)(delayed(_one_replicate)(feat, t, y, spec, outcome_cols, s) for s in seeds)
-    return pd.DataFrame(reps), time.perf_counter() - start
+    reps = Parallel(n_jobs=n_jobs)(delayed(_one_replicate)(feat, t, y, spec, outcome_cols, s, yps, ypb)
+                                   for s in seeds)
+    cols = BOOT_COLS + ["failed"] + EXTRA_COLS
+    return pd.DataFrame(reps)[cols], time.perf_counter() - start
 
 
 def percentile_ci(draws, level: float = config.CI_LEVEL) -> tuple[float, float]:

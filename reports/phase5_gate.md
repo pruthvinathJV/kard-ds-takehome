@@ -79,15 +79,20 @@ squared terms, one-hot categoricals, index_week), fixed SMD denominators from th
 | IPW (ATT) | -0.331 | -0.954 to +0.068 | 0.248 | bootstrap percentile (1000 replicates) | 0.974 | 0.34 | PASS |
 | Regression adjustment (ATT) | +0.221 | -0.125 to +0.558 | 0.170 | bootstrap percentile (1000 replicates) | 0.974 | 0.23 | PASS |
 | Matching 1:1, caliper (ATT) | -0.050 | -0.604 to +0.504 | 0.283 | Abadie-Imbens SE | 0.974 | 0.05 | PASS |
-| DiD, spike-anchored | +0.346 | +0.025 to +0.667 | 0.164 | Welch SE (change scores) | 0.974 | 0.36 | PASS |
-| DiD, baseline-anchored | +0.481 | +0.175 to +0.787 | 0.156 | Welch SE (change scores) | 0.974 | 0.49 | PASS |
+| DiD, spike-anchored | +0.353 | +0.032 to +0.674 | 0.164 | Welch SE (change scores) | 0.974 | 0.36 | PASS |
+| DiD, baseline-anchored | +0.471 | +0.165 to +0.777 | 0.156 | Welch SE (change scores) | 0.974 | 0.48 | PASS |
 | Naive difference (reference) | +5.990 | +5.492 to +6.488 | 0.254 | Welch SE | 0.974 | 6.15 | FAIL |
 | AIPW (ATC, secondary) | +0.004 | -0.218 to +0.247 | 0.124 | bootstrap percentile (1000 replicates) | 0.820 | 0.00 | PASS |
 
-The ATC row uses its own threshold, 0.1 x SD of the placebo outcome among unexposed users = 0.820; it is
-secondary and does not enter the decision. Matching: 2,816 of 2,816 eligible exposed users matched;
+The ATC row uses its own threshold, 0.1 x SD of the placebo outcome among unexposed users = 0.820
+(Change Log clarification (c), non-gating); against the exposed-SD threshold (0.974) it is at
+0.00 of the threshold. Matching and regression adjustment use the ATT-trimmed exposed population, the
+same as AIPW and IPW (clarification (a)). Matching: 2,816 of 2,816 eligible exposed users matched;
 0 unmatched because of the caliper (0.2 x SD of logit e = 0.1814);
 9 removed earlier by ATT trimming; 1,168 distinct controls used, maximum reuse 33.
+The matching SE uses the Abadie-Imbens (2006) form, which treats e(x) as known rather than estimated (clarification (e));
+the internal review's simulation (400 replications, n = 2,000, overlap similar to this design) found SE/SD
+0.96 to 1.06 and 95% interval coverage 91.2% to 97.5%.
 
 ## 4. Placebo results, without prior_engagement_score (diagnostic)
 
@@ -97,8 +102,8 @@ secondary and does not enter the decision. Matching: 2,816 of 2,816 eligible exp
 | IPW (ATT) | +0.566 | +0.054 to +0.956 | 0.233 | 0.974 | 0.58 | PASS |
 | Regression adjustment (ATT) | +0.746 | +0.377 to +1.134 | 0.189 | 0.974 | 0.77 | PASS |
 | Matching 1:1, caliper (ATT) | +0.668 | +0.110 to +1.226 | 0.285 | 0.974 | 0.69 | PASS |
-| DiD, spike-anchored | +0.346 | +0.025 to +0.667 | 0.164 | 0.974 | 0.36 | PASS |
-| DiD, baseline-anchored | +0.481 | +0.175 to +0.787 | 0.156 | 0.974 | 0.49 | PASS |
+| DiD, spike-anchored | +0.363 | +0.042 to +0.684 | 0.164 | 0.974 | 0.37 | PASS |
+| DiD, baseline-anchored | +0.483 | +0.177 to +0.789 | 0.156 | 0.974 | 0.50 | PASS |
 | Naive difference (reference) | +5.990 | +5.492 to +6.488 | 0.254 | 0.974 | 6.15 | FAIL |
 | AIPW (ATC, secondary) | +0.850 | +0.546 to +1.107 | 0.140 | 0.820 | 1.04 | FAIL |
 
@@ -131,16 +136,16 @@ estimate. Largest absolute recovered minus expected: 4.4e-16 sessions.
 | with score | IPW (ATT) | -0.3310 | +1.6690 | +1.6690 | +0.0e+00 |
 | with score | Regression adjustment (ATT) | +0.2208 | +2.2208 | +2.2208 | +0.0e+00 |
 | with score | Matching 1:1, caliper (ATT) | -0.0501 | +1.9499 | +1.9499 | +0.0e+00 |
-| with score | DiD, spike-anchored | +0.3458 | +2.3458 | +2.3458 | +0.0e+00 |
-| with score | DiD, baseline-anchored | +0.4811 | +2.4811 | +2.4811 | +0.0e+00 |
+| with score | DiD, spike-anchored | +0.3530 | +2.3530 | +2.3530 | +0.0e+00 |
+| with score | DiD, baseline-anchored | +0.4710 | +2.4710 | +2.4710 | +0.0e+00 |
 | with score | Naive difference (reference) | +5.9898 | +7.9898 | +7.9898 | +0.0e+00 |
 | with score | AIPW (ATC, secondary) | +0.0040 | +2.0040 | +2.0040 | -4.4e-16 |
 | without score | AIPW (ATT, primary) | +0.6891 | +2.6891 | +2.6891 | +4.4e-16 |
 | without score | IPW (ATT) | +0.5658 | +2.5658 | +2.5658 | +0.0e+00 |
 | without score | Regression adjustment (ATT) | +0.7463 | +2.7463 | +2.7463 | +4.4e-16 |
 | without score | Matching 1:1, caliper (ATT) | +0.6677 | +2.6677 | +2.6677 | +0.0e+00 |
-| without score | DiD, spike-anchored | +0.3458 | +2.3458 | +2.3458 | +0.0e+00 |
-| without score | DiD, baseline-anchored | +0.4811 | +2.4811 | +2.4811 | +0.0e+00 |
+| without score | DiD, spike-anchored | +0.3634 | +2.3634 | +2.3634 | +0.0e+00 |
+| without score | DiD, baseline-anchored | +0.4833 | +2.4833 | +2.4833 | -4.4e-16 |
 | without score | Naive difference (reference) | +5.9898 | +7.9898 | +7.9898 | +0.0e+00 |
 | without score | AIPW (ATC, secondary) | +0.8496 | +2.8496 | +2.8496 | +0.0e+00 |
 
@@ -151,13 +156,18 @@ model or the propensity model is misspecified).
 
 ## 6. Bootstrap
 
-Full pipeline per replicate: stratified resample within exposed and within unexposed users, refit of the propensity
+Full pipeline per replicate: stratified resample within exposed and within unexposed users (Change Log clarification
+(b)), refit of the propensity
 model (spline knots recomputed) and of the outcome models, trimming and weights reapplied. 1000 replicates per
 version, seed 20261208, replicate seeds from `SeedSequence(seed).spawn(n)` (results do not depend on the number of
 workers). Wall-clock runtime is machine-dependent, so it is written to `outputs/phase5/runtime_log.json` rather than
 to this report (keeps the report byte-reproducible).
-Failed replicates: 0 and 0. Matching uses Abadie-Imbens SEs, not the bootstrap; DiD uses
-Welch SEs on change scores.
+Failed replicates: 0 and 0. Each replicate also records the counterfactual mean for
+included exposed users (mean Y among them minus the AIPW ATT), the relative lift, the paired differences AIPW minus IPW
+and AIPW minus regression adjustment, and both DiD estimates, so Phase 6 takes every derived CI from the same
+replicates (Change Log, estimator agreement and relative lift). Matching uses Abadie-Imbens SEs, not the bootstrap
+(plan Locked Decision 3). DiD intervals in this report use Welch SEs on change scores, unweighted, on the ATT-trimmed
+population (plan Change Log 2026-12-08, superseding clarification (d)).
 
 ## 7. Limitations (plan Section 11.2)
 
@@ -167,10 +177,18 @@ Welch SEs on change scores.
   would fail by design.
 - The placebo outcome window (days -14 to -8) lies before the real spike; the real outcome follows it, where the spike's
   fade (regression to the mean) is largest.
-- DiD is a bound, not a rejected method. Spike-anchored placebo DiD: +0.346; baseline-anchored:
-  +0.481. On the real outcome, spike-anchored DiD likely understates the effect (plan Section 11.3).
+- DiD is supporting context, not a formal lower bound or bracket (plan Change Log, interpretation rule 3). Spike-anchored placebo DiD: +0.353 (+0.032 to
+  +0.674); baseline-anchored: +0.471 (+0.165 to +0.777).
+  Both placebo DiD estimates have CIs excluding zero (+0.35, +0.47), which indicates a pre-trend: exposed users' activity was already growing faster before the placebo index (Phase 2 pre-spike trend +0.088 vs +0.056 sessions/day per week). The real DiD estimates will carry this differential trend, so they are reported as supporting context, not as bounds; the Phase 6 reconciliation states this next to each DiD row.
+  Plan Section 11.3 expected the spike-anchored DiD to understate the effect; given this pre-trend it is not treated as a
+  clean lower bound.
+- **DiD population change (the only intended change to Phase 5 numbers).** The Change Log entry superseding
+  clarification (d) moves DiD to the ATT-trimmed population (9 exposed users dropped in the with-score
+  design). With-score values, ATT-trimmed vs the superseded full-sample values:
+  DiD, spike-anchored +0.353 (+0.032 to +0.674) vs +0.346 (+0.025 to +0.667); DiD, baseline-anchored +0.471 (+0.165 to +0.777) vs +0.481 (+0.175 to +0.787).
+  Every other Phase 5 number is unchanged. File: `outputs/phase5/did_population_comparison.csv`.
 - The pass rule is the threshold, not the CI (plan Section 11): with n = 5,000 an interval can exclude zero for a trivially
-  small bias. DiD, spike-anchored: interval +0.025 to +0.667 excludes zero, estimate at 0.36 of the threshold; DiD, baseline-anchored: interval +0.175 to +0.787 excludes zero, estimate at 0.49 of the threshold (with-score version).
+  small bias. DiD, spike-anchored: interval +0.032 to +0.674 excludes zero, estimate at 0.36 of the threshold; DiD, baseline-anchored: interval +0.165 to +0.777 excludes zero, estimate at 0.48 of the threshold (with-score version).
 - Methods that fail the placebo stay in the Phase 6 reconciliation table, labeled as failing. None of the six gated methods fails in the with-score version (the naive reference fails, as expected).
 
 ## 8. Primary estimator decision
@@ -178,7 +196,7 @@ Welch SEs on change scores.
 **AIPW is confirmed as the primary estimator.** It passes the placebo in the with-score version (|-0.082| <= 0.974) and the Phase 4 ATT design gate passed (recomputed here: PASS).
 
 Files: `outputs/phase5/placebo_results.csv`, `placebo_design_balance.csv`, `known_effect_check.csv`, `placebo_windows.csv`,
-`placebo_firewall.csv`, `matching_details.csv`, `bootstrap_with_score.csv`, `bootstrap_without_score.csv`,
+`placebo_firewall.csv`, `matching_details.csv`, `did_population_comparison.csv`, `bootstrap_with_score.csv`, `bootstrap_without_score.csv`,
 `placebo_forest.png`, `phase5_summary.json`, `runtime_log.json`.
 
 **No real outcome (day 0 onward) has been accessed.**
