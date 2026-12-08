@@ -389,3 +389,64 @@ These do not drive any decision below. All method choices are made by outcome-bl
 | 2026-12-08 | 11, 12 (Phases 5 and 6) | Supersedes item (d) of the previous clarification. DiD bounds use the ATT-trimmed population, unweighted, with Welch SEs. This excludes the exposed users trimmed for lack of overlap, the same population as every other ATT estimator. Placebo DiD values are recomputed and reported on this population. | Consistency with (a), as recommended in internal review. Decided before any real outcome is accessed |
 | 2026-12-08 | 12, 7 (Phases 6 and 7) | Interpretation rules, fixed before unlock:<br>(1) The with-score AIPW ATT is the primary result.<br>(2) The without-score ATT (Phase 7) is an upper reference: if the score were computed after day 0, adjusting for it would bias the primary estimate toward zero, never away from it.<br>(3) The spike-anchored DiD is not treated as a clean lower bound, because the placebo DiD showed a positive pre-trend. The DiD estimates are reported as supporting context with that caveat, not as a formal bracket.<br>(4) The memo cites the CI of the primary estimate, not only gate PASS/FAIL. | Internal review of Phase 5 (score sensitivity, placebo DiD pre-trend) |
 | 2026-12-08 | 12 (Phase 6) | Agreement-test materiality and investigation protocol, fixed before unlock:<br>(1) A statistically significant disagreement, under the agreement rules above, is material only if abs(difference) > 0.1 times the SD of Y among included exposed users, the same scale as the placebo threshold. Non-material disagreements are reported as such.<br>(2) A material disagreement triggers three pre-set diagnostics, all reported:<br>&nbsp;&nbsp;(a) IPW and AIPW with control weights capped at their 99th percentile<br>&nbsp;&nbsp;(b) estimates within propensity-score quintiles, to locate where the estimators diverge<br>&nbsp;&nbsp;(c) the outcome model refit with squared terms of config.SQUARED_TERMS<br>The primary estimator is not switched.<br>(3) The incremental sessions CI is the ATT CI times the fixed number of included exposed users. | The dry run on the placebo showed that the paired bootstrap flags gaps of 0.25 to 0.30 sessions, because estimators on the same data are highly correlated. A materiality scale keeps statistically detectable but trivial gaps from being read as conflicts |
+| 2026-12-08 | 15 (new) | Added Section 15, which fixes every remaining Phase 7 and Phase 8 analytic choice before the outcome unlock. | Internal pre-unlock review listed the remaining degrees of freedom |
+| 2026-12-08 | 12, 7 (Phases 6 and 7) | Correction to interpretation rule (2) of the previous entry. If the score were computed after day 0, the direction of the resulting bias is not guaranteed. If the score rises with post-exposure activity, adjusting for it biases the estimate toward zero, but a collider path could bias it either way. The without-score run is therefore reported as an alternative estimate, not as a guaranteed upper bound. | Internal pre-unlock review: the earlier wording was too strong |
+| 2026-12-08 | 12 (Phase 6) | Correction: on the ATT-trimmed population, the placebo DiD values cited in the agreement entry are +0.353 (spike-anchored) and +0.471 (baseline-anchored). The +0.35 and +0.48 cited earlier were full-sample values. | Consistency with the DiD population entry |
+| 2026-12-08 | 2 (Principle 2) | load_activity_full() now also checks that the raw file's days -28 to -1 match the derived pre-period file exactly, and raises an error otherwise. | Guarantees that the analyzed outcome comes from the same data the design was built on |
+
+---
+
+## 15. Addendum: Phase 7 and 8 Specifications (fixed 2026-12-08, before the outcome unlock)
+
+These specifications remove every remaining analytic choice in Phases 7 and 8, so nothing is decided after the outcome is seen.
+
+### 15.1 Phase 7 (robustness)
+
+**Defaults**
+- Every variant uses the AIPW ATT pipeline from Phase 6, refitting the propensity model, trimming and outcome model, unless stated otherwise.
+- Every variant reports a 95 percent percentile CI from config.N_BOOT group-stratified bootstrap replicates, with config.SEED.
+
+| Variant | Exact specification |
+|---|---|
+| Y_sens | Outcome = sessions on days +1 to +7. Features unchanged. |
+| Winsorized | Y capped at the 99th percentile of Y pooled over all users in the analysis (config.WINSOR_PCT). |
+| Poisson | AIPW with a Poisson GLM (log link) outcome model on the same outcome-model features. |
+| Without spike features | The entire registry spike family is removed from both models: lag_m7 to lag_m1 and spike_ratio. spike5 and spike_diff are already excluded from the models. |
+| Without score | prior_engagement_score removed from both models. |
+| Leave-one-family-out | For each registry family used in the models (level, spike, recency, consistency, trend, given, calendar), remove that family from both models. The given family is removed as a block: score, country and device together. Calendar (index_week) is in the outcome model only. |
+| Exclude pre-signup users | The 732 users with sessions before signup_date are removed. |
+| Symmetric trimming | e(x) is fitted on the full sample. Users of either group with e outside [0.05, 0.95], or outside [0.10, 0.90], are removed. AIPW is then computed on the rest. The bootstrap refits and re-trims in every replicate. Report the percent of exposed users removed, and relabel the estimand if it is above config.TRIM_RELABEL_SHARE. |
+| Overlap weights | Overlap-weighted (ATO) difference in means with normalized weights: exposed 1 - e, unexposed e (Li, Morgan and Zaslavsky, 2018). Labeled as the overlap population, not the ATT. |
+| Shuffled-label placebo (code check) | Exposure labels are permuted config.N_PERMUTATIONS times, and the full AIPW pipeline is rerun each time (point estimates only). The check passes if abs(mean permutation estimate) <= 0.1 SD of Y among included exposed users. The permutation p-value of the observed ATT is reported. |
+| Cinelli-Hazlett | An OLS regression of Y on exposure plus the outcome-model features (linear terms), on the ATT-trimmed sample, unweighted. The seven daily lags are replaced by pre7 (their sum), so pre7 can serve as a single benchmark covariate. Report the exposure coefficient, the robustness values RV (q = 1) and RV (q = 1, alpha = 0.05), and bias-adjusted estimates and CIs for confounders 1, 2 and 3 times as strong as prior_engagement_score and as pre7. |
+| Persistence (descriptive) | AIPW ATT on sessions summed over days +7 to +14. A descriptive daily AIPW ATT curve for days 0 to +14. |
+| Wild cluster bootstrap | Not run. AIPW is not a linear regression; Gate A passed on calendar balance; and index_week is in the outcome model. |
+
+**Robustness labels**
+- "Robust to unobserved confounding": the bias-adjusted lower 95 percent CI bound stays above zero for a confounder 1 times as strong as prior_engagement_score.
+- "Directionally robust": only the bias-adjusted point estimate stays above zero.
+- The pre7 benchmark is reported as a stress case.
+
+**Phase 7 gate** (unchanged from Section 12): the ATT keeps its sign, with a CI excluding zero, under Y_sens, winsorization, Poisson, without the score, both trimming thresholds, and overlap weights.
+
+### 15.2 Phase 8 (heterogeneity)
+
+**Segments**, with cutoffs computed on all 5,000 users before trimming:
+- Engagement tier: terciles of prior_engagement_score.
+- Spike: spike_ratio above vs at or below its median.
+- Exposure week: index_week (Feb 1 to 7 vs Feb 8 to 14).
+
+**Segment estimate**
+- The AIPW ATT is computed on the segment's users (exposed and unexposed), using propensity and outcome predictions from the full-sample fit. Models are not refit within segments.
+- Weighted balance is reported within each segment.
+- The CI comes from the full-sample bootstrap: each replicate refits on the whole sample, then computes the segment estimates.
+
+**Segment difference tests**
+- High minus low engagement tier.
+- High minus low spike.
+- Early minus late exposure week.
+- Each test uses z = difference / bootstrap SE of the difference, two-sided, with Holm correction across the three tests at alpha = 0.05.
+
+**Rules**
+- **Insufficient overlap:** a segment whose weighted controls have a Kish ESS below config.MIN_SEGMENT_EFFECTIVE_CONTROLS is reported as "insufficient overlap" with no estimate.
+- **Labels:** these three tests are confirmatory (secondary). Any other cut is exploratory.

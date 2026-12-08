@@ -59,7 +59,25 @@ def load_activity_full() -> pd.DataFrame:
             "Outcome data is locked until the Phase 5 gate is approved "
             "(config.OUTCOME_UNLOCKED is False). Use load_activity_pre()."
         )
-    return _read_raw_activity_with_rel_day()
+    full = _read_raw_activity_with_rel_day()
+    _check_pre_period_matches(full)
+    return full
+
+
+def _check_pre_period_matches(full: pd.DataFrame) -> None:
+    """Raise if the raw file's days -28 to -1 differ from the derived pre-period file."""
+    cols = ["user_id", "rel_day", "sessions"]
+    raw_pre = (
+        full.loc[full["rel_day"].between(*config.PRE), cols]
+        .sort_values(["user_id", "rel_day"])
+        .reset_index(drop=True)
+    )
+    derived = load_activity_pre()[cols].sort_values(["user_id", "rel_day"]).reset_index(drop=True)
+    if not raw_pre.equals(derived):
+        raise ValueError(
+            "Raw activity days -28 to -1 do not match data/derived/activity_pre.csv; "
+            "the design and the outcome would come from different data."
+        )
 
 
 def full_file_structure() -> dict:
