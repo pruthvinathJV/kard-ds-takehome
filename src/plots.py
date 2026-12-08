@@ -1,0 +1,343 @@
+"""Plotting helpers with one consistent style.
+
+Conventions used in every figure:
+  - exposed = #D55E00, unexposed = #0072B2 (Okabe-Ito pair, colorblind safe)
+  - the title states the takeaway; axes are labeled with units
+  - light grid, no top/right spines, PNG at 150 dpi
+Titles are passed in by the phase scripts because they depend on computed results.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.dates as mdates  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
+
+COLORS = {1: "#D55E00", 0: "#0072B2"}
+LABELS = {1: "Exposed", 0: "Unexposed"}
+INK = "#222222"        # text and emphasized marks
+MUTED = "#8A8A8A"      # reference lines and de-emphasized marks
+DPI = 150
+
+
+def apply_style() -> None:
+    """Set shared rcParams (light grid, clean spines, readable fonts)."""
+    plt.rcParams.update(
+        {
+            "figure.dpi": 100,
+            "savefig.dpi": DPI,
+            "font.size": 10,
+            "axes.titlesize": 11.5,
+            "axes.titleweight": "bold",
+            "axes.titlelocation": "left",
+            "axes.labelsize": 10,
+            "axes.edgecolor": "#BBBBBB",
+            "axes.labelcolor": INK,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.color": "#E6E6E6",
+            "grid.linewidth": 0.7,
+            "axes.axisbelow": True,
+            "xtick.color": "#555555",
+            "ytick.color": "#555555",
+            "legend.frameon": False,
+            "lines.linewidth": 2,
+        }
+    )
+
+
+def save(fig: plt.Figure, path: Path) -> Path:
+    """Save a figure as PNG at the shared dpi and close it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=DPI, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Distributions
+# ---------------------------------------------------------------------------
+def hist_by_group(
+    values: pd.Series,
+    group: pd.Series,
+    bins: np.ndarray,
+    title: str,
+    xlabel: str,
+    path: Path,
+    ax: plt.Axes | None = None,
+    share: bool = True,
+) -> plt.Axes:
+    """Overlaid step histograms by group (share of users per bin)."""
+    own_fig = ax is None
+    if own_fig:
+        fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    for g in (0, 1):
+        v = values[group == g]
+        weights = np.ones(len(v)) / len(v) if share else None
+        ax.hist(v, bins=bins, weights=weights, histtype="step", linewidth=2,
+                color=COLORS[g], label=f"{LABELS[g]} (n = {len(v):,})")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("Share of group" if share else "Count")
+    ax.set_title(title)
+    ax.legend(loc="upper right")
+    if own_fig:
+        save(fig, path)
+    return ax
+
+
+def paired_bars(
+    categories: list[str],
+    values: list[float],
+    title: str,
+    ylabel: str,
+    path: Path,
+    ref_line: float | None = None,
+    ref_label: str | None = None,
+    value_fmt: str = "{:.2f}",
+) -> None:
+    """Simple bar chart for a few summary values, with an optional reference line."""
+    fig, ax = plt.subplots(figsize=(7.5, 4.4))
+    x = np.arange(len(categories))
+    ax.bar(x, values, width=0.5, color="#B8B8B8", edgecolor="white", linewidth=2)
+    for xi, v in zip(x, values):
+        ax.text(xi, v, value_fmt.format(v), ha="center", va="bottom", fontsize=10, color=INK)
+    if ref_line is not None:
+        ax.axhline(ref_line, color=INK, linestyle="--", linewidth=1.3, zorder=3)
+        if ref_label:
+            ax.text(x.mean(), ref_line, ref_label + f" = {value_fmt.format(ref_line)}", va="bottom",
+                    ha="center", fontsize=9, color=INK,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.5})
+    ax.set_xticks(x, categories)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.grid(axis="x", visible=False)
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Balance
+# ---------------------------------------------------------------------------
+def love_plot(bal: pd.DataFrame, threshold: float, title: str, path: Path) -> None:
+    """Signed SMD per covariate, sorted by |SMD|, with +/- threshold lines.
+
+    Covariates at or above the threshold are drawn in ink, the rest in gray.
+    """
+    b = bal.sort_values("abs_smd").reset_index(drop=True)
+    fig, ax = plt.subplots(figsize=(7.5, 0.32 * len(b) + 1.6))
+    y = np.arange(len(b))
+    flagged = b["abs_smd"] >= threshold
+    ax.hlines(y, 0, b["smd"], color="#D0D0D0", linewidth=1)
+    ax.scatter(b.loc[~flagged, "smd"], y[~flagged], s=40, color=MUTED, zorder=3,
+               label=f"|SMD| < {threshold:g}", edgecolor="white", linewidth=1)
+    ax.scatter(b.loc[flagged, "smd"], y[flagged], s=40, color=INK, zorder=3,
+               label=f"|SMD| >= {threshold:g}", edgecolor="white", linewidth=1)
+    for t in (-threshold, threshold):
+        ax.axvline(t, color=MUTED, linestyle="--", linewidth=1)
+    ax.axvline(0, color="#BBBBBB", linewidth=1)
+    ax.set_yticks(y, b["variable"])
+    ax.set_xlabel("Standardized mean difference, exposed minus unexposed (pooled SD units)")
+    ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+    ax.legend(loc="lower right")
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Curves
+# ---------------------------------------------------------------------------
+def group_curves(
+    df: pd.DataFrame,
+    x: str,
+    title: str,
+    xlabel: str,
+    ylabel: str,
+    path: Path,
+    shade: tuple[float, float] | None = None,
+    shade_label: str | None = None,
+    marks: dict[int, float] | None = None,
+) -> None:
+    """Mean line with CI band per group. df needs columns: exposed, x, mean, ci_lo, ci_hi.
+
+    marks: optional {group: x value} to mark each group's detected spike start.
+    """
+    fig, ax = plt.subplots(figsize=(8.5, 4.6))
+    if shade is not None:
+        ax.axvspan(shade[0] - 0.5, shade[1] + 0.5, color="#F2F2F2", zorder=0)
+        if shade_label:
+            ax.text((shade[0] + shade[1]) / 2, 0.02, shade_label, transform=ax.get_xaxis_transform(),
+                    ha="center", va="bottom", fontsize=9, color="#555555")
+    for g in (1, 0):
+        d = df[df["exposed"] == g].sort_values(x)
+        ax.fill_between(d[x], d["ci_lo"], d["ci_hi"], color=COLORS[g], alpha=0.18, linewidth=0)
+        ax.plot(d[x], d["mean"], color=COLORS[g], label=LABELS[g])
+        last = d.iloc[-1]
+        ax.text(last[x] + 0.4, last["mean"], LABELS[g], color=INK, va="center", fontsize=9)
+        if marks and g in marks:
+            row = d[d[x] == marks[g]].iloc[0]
+            ax.scatter([row[x]], [row["mean"]], s=64, color=COLORS[g], edgecolor="white",
+                       linewidth=2, zorder=4)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.legend(loc="upper left")
+    ax.margins(x=0.06)
+    save(fig, path)
+
+
+def single_curve_panels(
+    panels: list[dict],
+    title: str,
+    xlabel: str,
+    path: Path,
+    color: str,
+) -> None:
+    """Stacked panels sharing an x axis, each a mean line with CI band.
+
+    Each panel dict: df (columns x, mean, ci_lo, ci_hi), x, ylabel, subtitle,
+    optional fit (x values, fitted y) drawn as a dashed line, optional hline.
+    """
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8.5, 3.3 * len(panels)), sharex=True)
+    axes = np.atleast_1d(axes)
+    for ax, p in zip(axes, panels):
+        d = p["df"].sort_values(p["x"])
+        ax.fill_between(d[p["x"]], d["ci_lo"], d["ci_hi"], color=color, alpha=0.18, linewidth=0)
+        ax.plot(d[p["x"]], d["mean"], color=color, marker="o", markersize=3.5)
+        if p.get("fit") is not None:
+            fx, fy = p["fit"]
+            ax.plot(fx, fy, color=INK, linestyle="--", linewidth=1.2, label=p.get("fit_label"))
+            ax.legend(loc="upper left")
+        if p.get("hline") is not None:
+            ax.axhline(p["hline"], color=MUTED, linewidth=1)
+        ax.set_ylabel(p["ylabel"])
+        ax.set_title(p["subtitle"], fontsize=10, fontweight="normal")
+    if pd.api.types.is_datetime64_any_dtype(panels[-1]["df"][panels[-1]["x"]]):
+        axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+    axes[-1].set_xlabel(xlabel)
+    fig.suptitle(title, x=0.01, ha="left", fontsize=11.5, fontweight="bold")
+    fig.tight_layout()
+    save(fig, path)
+
+
+def index_share_plot(
+    shares: pd.DataFrame,
+    threshold: float,
+    title: str,
+    path: Path,
+) -> None:
+    """Two panels: daily share of index dates by group, and the difference in points.
+
+    shares needs columns: date, share_exposed, share_unexposed, diff_pp.
+    """
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8.5, 6.4), sharex=True,
+                                   gridspec_kw={"height_ratios": [2, 1.2]})
+    x = np.arange(len(shares))
+    width = 0.4
+    ax1.bar(x - width / 2, 100 * shares["share_exposed"], width, color=COLORS[1],
+            edgecolor="white", linewidth=1, label=LABELS[1])
+    ax1.bar(x + width / 2, 100 * shares["share_unexposed"], width, color=COLORS[0],
+            edgecolor="white", linewidth=1, label=LABELS[0])
+    ax1.set_ylabel("Share of group's users (%)")
+    ax1.set_title(title)
+    ax1.legend(loc="upper right", ncol=2)
+    ax1.grid(axis="x", visible=False)
+    ax2.axhspan(-100 * threshold, 100 * threshold, color="#F2F2F2", zorder=0)
+    for t in (-threshold, threshold):
+        ax2.axhline(100 * t, color=MUTED, linestyle="--", linewidth=1)
+    ax2.axhline(0, color="#BBBBBB", linewidth=1)
+    ax2.plot(x, shares["diff_pp"], color=INK, marker="o", markersize=4)
+    ax2.set_ylabel("Exposed minus\nunexposed (pp)")
+    lim = max(100 * threshold * 1.4, np.abs(shares["diff_pp"]).max() * 1.2)
+    ax2.set_ylim(-lim, lim)
+    ax2.text(len(x) - 0.5, 100 * threshold, f"gate: +/-{100 * threshold:g} pp", ha="right",
+             va="bottom", fontsize=9, color="#555555")
+    labels = [pd.Timestamp(d).strftime("%b %d") for d in shares["date"]]
+    ax2.set_xticks(x, labels, rotation=45, ha="right")
+    ax2.set_xlabel("Index date (exposure_date), 2026")
+    fig.tight_layout()
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# DAG
+# ---------------------------------------------------------------------------
+def draw_dag(path: Path, title: str) -> None:
+    """Causal DAG: six confounders point to exposure and sessions; exposure points to sessions.
+
+    Measured confounders are solid gray boxes. Unobserved intent is a dashed box.
+    """
+    fig, ax = plt.subplots(figsize=(13, 6.2))
+    ax.set_xlim(0, 13)
+    ax.set_ylim(0, 6.2)
+    ax.axis("off")
+
+    confounders = [
+        ("prior", "Prior engagement\nlevel", False),
+        ("spike", "Recent activity\nspike (days -5 to -1)", False),
+        ("country", "Country", False),
+        ("device", "Device", False),
+        ("calendar", "Calendar date\n(index date)", False),
+        ("intent", "Unobserved intent /\ninterest in feature", True),
+    ]
+    box_w, box_h = 1.85, 0.95
+    xs = np.linspace(1.15, 11.85, len(confounders))
+    top_y = 4.6
+    centers = {}
+
+    def box(key, cx, cy, text, dashed=False, face="#F4F4F4", edge="#9A9A9A", bold=False, w=box_w):
+        patch = FancyBboxPatch((cx - w / 2, cy - box_h / 2), w, box_h,
+                               boxstyle="round,pad=0.02,rounding_size=0.12",
+                               facecolor="white" if dashed else face, edgecolor=edge,
+                               linewidth=1.6, linestyle=(0, (4, 3)) if dashed else "solid")
+        ax.add_patch(patch)
+        ax.text(cx, cy, text, ha="center", va="center", fontsize=9.5, color=INK,
+                fontweight="bold" if bold else "normal")
+        centers[key] = (cx, cy, w)
+
+    for (key, text, dashed), cx in zip(confounders, xs):
+        box(key, cx, top_y, text, dashed=dashed)
+    box("A", 3.6, 1.35, "Ad exposure\n(day 0)", face="#FBE3D3", edge=COLORS[1], bold=True, w=2.2)
+    box("Y", 9.4, 1.35, "Sessions\ndays 0 to +6", face="#D9E8F3", edge=COLORS[0], bold=True, w=2.2)
+
+    def arrow(src, dst, dashed=False, color="#9A9A9A", lw=1.2, scale=12):
+        sx, sy, _ = centers[src]
+        dx, dy, _ = centers[dst]
+        start = (sx, sy - box_h / 2) if sy > dy else (sx + centers[src][2] / 2, sy)
+        end = (dx, dy + box_h / 2) if sy > dy else (dx - centers[dst][2] / 2, dy)
+        if sy > dy:
+            # spread arrival points along the top edge of the target box
+            offset = (sx - dx) / 13 * centers[dst][2] * 0.8
+            end = (dx + offset, dy + box_h / 2)
+        ax.add_patch(FancyArrowPatch(start, end, arrowstyle="-|>", mutation_scale=scale,
+                                     color=color, linewidth=lw, shrinkA=2, shrinkB=2,
+                                     linestyle=(0, (4, 3)) if dashed else "solid"))
+
+    for key, _, dashed in confounders:
+        arrow(key, "A", dashed=dashed)
+        arrow(key, "Y", dashed=dashed)
+    arrow("A", "Y", color=INK, lw=2.6, scale=20)
+    ax.text(6.5, 1.55, "causal effect of interest (ATT)", ha="center", va="bottom", fontsize=9.5,
+            color=INK, fontweight="bold")
+
+    # regression-to-the-mean note on the spike
+    sx, sy, _ = centers["spike"]
+    ax.text(sx, sy + box_h / 2 + 0.12, "fades on its own\n(regression to the mean)", ha="center",
+            va="bottom", fontsize=8.5, color="#555555", style="italic")
+    ix, iy, _ = centers["intent"]
+    ax.text(ix, iy + box_h / 2 + 0.12, "unmeasured: cannot be\nadjusted for or tested", ha="center",
+            va="bottom", fontsize=8.5, color="#555555", style="italic")
+
+    ax.text(0.1, 0.15, "Solid box: measured in the pre-period (days -28 to -1) or given.   "
+            "Dashed box and arrows: unmeasured.", fontsize=9, color="#555555")
+    ax.set_title(title, loc="left")
+    save(fig, path)

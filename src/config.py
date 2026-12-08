@@ -32,8 +32,15 @@ SEED = 20261208
 OUTCOME_UNLOCKED = False
 
 # ---------------------------------------------------------------------------
+# Campaign calendar (plan Section 6)
+# ---------------------------------------------------------------------------
+CAMPAIGN_START = "2026-02-01"
+CAMPAIGN_END = "2026-02-14"
+
+# ---------------------------------------------------------------------------
 # Windows (inclusive relative-day ranges)
 # ---------------------------------------------------------------------------
+SPIKE_SEARCH = (-14, -1)        # spike start day search range (plan Change Log, 2026-12-08)
 WINDOW_MIN, WINDOW_MAX = -28, 14
 N_DAYS_PER_USER = 43
 PRE = (-28, -1)
