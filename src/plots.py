@@ -272,26 +272,29 @@ def index_share_plot(
 # DAG
 # ---------------------------------------------------------------------------
 def draw_dag(path: Path, title: str) -> None:
-    """Causal DAG: six confounders point to exposure and sessions; exposure points to sessions.
+    """Causal DAG for exposure and sessions.
 
-    Measured confounders are solid gray boxes. Unobserved intent is a dashed box.
+    Six confounders point to exposure and to sessions; exposure points to sessions.
+    Edges among confounders: unobserved intent -> engagement level and -> spike (dashed,
+    unmeasured), engagement level -> spike. Measured nodes are solid gray boxes;
+    unobserved intent is a dashed box.
     """
-    fig, ax = plt.subplots(figsize=(13, 6.2))
-    ax.set_xlim(0, 13)
-    ax.set_ylim(0, 6.2)
+    fig, ax = plt.subplots(figsize=(15, 7))
+    ax.set_xlim(0, 15)
+    ax.set_ylim(0, 7)
     ax.axis("off")
 
     confounders = [
-        ("prior", "Prior engagement\nlevel", False),
-        ("spike", "Recent activity\nspike (days -5 to -1)", False),
+        ("intent", "Unobserved intent /\ninterest in feature\n(unmeasured)", True),
+        ("prior", "Prior engagement level\n(pre28, baseline,\nactive days, score*)", False),
+        ("spike", "Recent activity spike\n(days -5 to -1)\nfades on its own (RTM)", False),
         ("country", "Country", False),
         ("device", "Device", False),
         ("calendar", "Calendar date\n(index date)", False),
-        ("intent", "Unobserved intent /\ninterest in feature", True),
     ]
-    box_w, box_h = 1.85, 0.95
-    xs = np.linspace(1.15, 11.85, len(confounders))
-    top_y = 4.6
+    box_w, box_h = 2.05, 1.15
+    xs = np.linspace(1.25, 13.75, len(confounders))
+    top_y = 4.5
     centers = {}
 
     def box(key, cx, cy, text, dashed=False, face="#F4F4F4", edge="#9A9A9A", bold=False, w=box_w):
@@ -300,44 +303,122 @@ def draw_dag(path: Path, title: str) -> None:
                                facecolor="white" if dashed else face, edgecolor=edge,
                                linewidth=1.6, linestyle=(0, (4, 3)) if dashed else "solid")
         ax.add_patch(patch)
-        ax.text(cx, cy, text, ha="center", va="center", fontsize=9.5, color=INK,
-                fontweight="bold" if bold else "normal")
+        ax.text(cx, cy, text, ha="center", va="center", fontsize=9, color=INK,
+                fontweight="bold" if bold else "normal", linespacing=1.3)
         centers[key] = (cx, cy, w)
 
     for (key, text, dashed), cx in zip(confounders, xs):
         box(key, cx, top_y, text, dashed=dashed)
-    box("A", 3.6, 1.35, "Ad exposure\n(day 0)", face="#FBE3D3", edge=COLORS[1], bold=True, w=2.2)
-    box("Y", 9.4, 1.35, "Sessions\ndays 0 to +6", face="#D9E8F3", edge=COLORS[0], bold=True, w=2.2)
+    box("A", 4.3, 1.4, "Ad exposure\n(day 0)", face="#FBE3D3", edge=COLORS[1], bold=True, w=2.3)
+    box("Y", 10.7, 1.4, "Sessions\ndays 0 to +6", face="#D9E8F3", edge=COLORS[0], bold=True, w=2.3)
 
-    def arrow(src, dst, dashed=False, color="#9A9A9A", lw=1.2, scale=12):
-        sx, sy, _ = centers[src]
-        dx, dy, _ = centers[dst]
-        start = (sx, sy - box_h / 2) if sy > dy else (sx + centers[src][2] / 2, sy)
-        end = (dx, dy + box_h / 2) if sy > dy else (dx - centers[dst][2] / 2, dy)
-        if sy > dy:
-            # spread arrival points along the top edge of the target box
-            offset = (sx - dx) / 13 * centers[dst][2] * 0.8
-            end = (dx + offset, dy + box_h / 2)
-        ax.add_patch(FancyArrowPatch(start, end, arrowstyle="-|>", mutation_scale=scale,
-                                     color=color, linewidth=lw, shrinkA=2, shrinkB=2,
+    def add_arrow(start, end, dashed=False, color="#9A9A9A", lw=1.2, scale=12, rad=0.0):
+        ax.add_patch(FancyArrowPatch(start, end, arrowstyle="-|>", mutation_scale=scale, color=color,
+                                     linewidth=lw, shrinkA=2, shrinkB=2,
+                                     connectionstyle=f"arc3,rad={rad}",
                                      linestyle=(0, (4, 3)) if dashed else "solid"))
 
+    def down(src, dst, dashed=False):
+        sx, sy, _ = centers[src]
+        dx, dy, dw = centers[dst]
+        offset = (sx - dx) / 15 * dw * 0.85
+        add_arrow((sx, sy - box_h / 2), (dx + offset, dy + box_h / 2), dashed=dashed)
+
     for key, _, dashed in confounders:
-        arrow(key, "A", dashed=dashed)
-        arrow(key, "Y", dashed=dashed)
-    arrow("A", "Y", color=INK, lw=2.6, scale=20)
-    ax.text(6.5, 1.55, "causal effect of interest (ATT)", ha="center", va="bottom", fontsize=9.5,
+        down(key, "A", dashed=dashed)
+        down(key, "Y", dashed=dashed)
+
+    # edges among confounders
+    def side(src, dst, dashed=False, color="#6E6E6E"):
+        sx, sy, sw = centers[src]
+        dx, dy, dw = centers[dst]
+        add_arrow((sx + sw / 2, sy), (dx - dw / 2, dy), dashed=dashed, color=color, lw=1.5, scale=14)
+
+    side("intent", "prior", dashed=True)
+    side("prior", "spike")
+    ix, iy, _ = centers["intent"]
+    px, py, _ = centers["spike"]
+    add_arrow((ix + 0.3, iy + box_h / 2), (px - 0.3, py + box_h / 2), dashed=True, color="#6E6E6E",
+              lw=1.5, scale=14, rad=-0.35)
+
+    ax_x, ax_y, aw = centers["A"]
+    yx, yy, yw = centers["Y"]
+    add_arrow((ax_x + aw / 2, ax_y), (yx - yw / 2, yy), color=INK, lw=2.6, scale=20)
+    ax.text((ax_x + yx) / 2, 1.6, "causal effect of interest (ATT)", ha="center", va="bottom", fontsize=9.5,
             color=INK, fontweight="bold")
 
-    # regression-to-the-mean note on the spike
-    sx, sy, _ = centers["spike"]
-    ax.text(sx, sy + box_h / 2 + 0.12, "fades on its own\n(regression to the mean)", ha="center",
-            va="bottom", fontsize=8.5, color="#555555", style="italic")
-    ix, iy, _ = centers["intent"]
-    ax.text(ix, iy + box_h / 2 + 0.12, "unmeasured: cannot be\nadjusted for or tested", ha="center",
-            va="bottom", fontsize=8.5, color="#555555", style="italic")
-
-    ax.text(0.1, 0.15, "Solid box: measured in the pre-period (days -28 to -1) or given.   "
-            "Dashed box and arrows: unmeasured.", fontsize=9, color="#555555")
+    ax.text(0.1, 0.35, "Solid box: measured in the pre-period (days -28 to -1) or given. Dashed box and arrows: "
+            "unmeasured. Darker arrows: edges among confounders.", fontsize=8.8, color="#555555")
+    ax.text(0.1, 0.05, "* prior_engagement_score is a measured proxy whose timing is undocumented: assumed computed "
+            "before exposure (Locked Decision 4), checked in Phase 3 (H3).", fontsize=8.8, color="#555555")
     ax.set_title(title, loc="left")
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 design figures
+# ---------------------------------------------------------------------------
+def love_plot_compare(before: pd.DataFrame, after: pd.DataFrame, threshold: float, title: str, path: Path,
+                      after_label: str) -> None:
+    """|SMD| per covariate before (hollow gray) and after weighting (filled ink), sorted by |SMD| before."""
+    b = before.set_index("variable")["abs_smd"]
+    a = after.set_index("variable")["abs_smd"].reindex(b.index)
+    order = b.sort_values().index
+    y = np.arange(len(order))
+    fig, ax = plt.subplots(figsize=(8, 0.28 * len(order) + 1.8))
+    ax.hlines(y, a[order], b[order], color="#DDDDDD", linewidth=1)
+    ax.scatter(b[order], y, s=42, facecolor="white", edgecolor=MUTED, linewidth=1.5, zorder=3, label="Unadjusted")
+    ax.scatter(a[order], y, s=42, color=INK, edgecolor="white", linewidth=1, zorder=4, label=after_label)
+    ax.axvline(threshold, color=MUTED, linestyle="--", linewidth=1)
+    ax.text(threshold, len(order) - 0.3, f" gate: {threshold:g}", color="#555555", fontsize=9, va="bottom")
+    ax.set_yticks(y, order)
+    ax.set_xlabel("Absolute standardized mean difference (fixed pooled SD of the full unweighted sample)")
+    ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+    ax.legend(loc="lower right")
+    save(fig, path)
+
+
+def overlap_hist(panels: list[dict], title: str, path: Path) -> None:
+    """Side-by-side panels of e(x) by group. Each panel: e, t, subtitle, optional vlines [(x, label)]."""
+    fig, axes = plt.subplots(1, len(panels), figsize=(6.2 * len(panels), 4.4))
+    axes = np.atleast_1d(axes)
+    bins = np.linspace(0, 1, 41)
+    for ax, p in zip(axes, panels):
+        for g in (1, 0):
+            v = p["e"][p["t"] == g]
+            ax.hist(v, bins=bins, weights=np.ones(len(v)) / max(len(v), 1), histtype="step", linewidth=2,
+                    color=COLORS[g], label=f"{LABELS[g]} (n = {len(v):,})")
+        for x, label in p.get("vlines", []):
+            ax.axvline(x, color=MUTED, linestyle="--", linewidth=1)
+            ax.text(x, ax.get_ylim()[1] * 0.97, label, rotation=90, ha="right", va="top", fontsize=8.5,
+                    color="#555555")
+        ax.set_xlabel("Propensity score e(x)")
+        ax.set_ylabel("Share of group")
+        ax.set_title(p["subtitle"], fontsize=10, fontweight="normal")
+        ax.legend(loc="upper center")
+    fig.suptitle(title, x=0.01, ha="left", fontsize=11.5, fontweight="bold")
+    fig.tight_layout()
+    save(fig, path)
+
+
+def multi_curves(series: list[dict], title: str, xlabel: str, ylabel: str, path: Path,
+                 shade: tuple[float, float] | None = None, shade_label: str | None = None) -> None:
+    """Several mean curves with CI bands. Each series: df (x, mean, ci_lo, ci_hi), label, color, linestyle, band."""
+    fig, ax = plt.subplots(figsize=(8.5, 4.6))
+    if shade is not None:
+        ax.axvspan(shade[0] - 0.5, shade[1] + 0.5, color="#F2F2F2", zorder=0)
+        if shade_label:
+            ax.text((shade[0] + shade[1]) / 2, 0.02, shade_label, transform=ax.get_xaxis_transform(),
+                    ha="center", va="bottom", fontsize=9, color="#555555")
+    for s in series:
+        d = s["df"].sort_values("x")
+        if s.get("band", True):
+            ax.fill_between(d["x"], d["ci_lo"], d["ci_hi"], color=s["color"], alpha=0.16, linewidth=0)
+        ax.plot(d["x"], d["mean"], color=s["color"], linestyle=s.get("linestyle", "-"),
+                linewidth=s.get("linewidth", 2), label=s["label"])
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.legend(loc="upper left")
     save(fig, path)

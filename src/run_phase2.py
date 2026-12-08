@@ -14,31 +14,22 @@ import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
 
-from src import config, data, diagnostics, plots
-from src.run_phase1 import CAMPAIGN_END, CAMPAIGN_START, dormant_counts, md_table, pct, presignup_analysis, user_pre28
+from src import config, data, diagnostics, features, plots
+from src.run_phase1 import dormant_counts, md_table, pct, presignup_analysis, user_pre28
 
 OUT = config.OUTPUTS / "phase2"
 REPORT = config.REPORTS / "phase2_gate.md"
 
-# Spike start search window from the plan Change Log (2026-12-08). Not in config; see
-# the Phase 2 report's open questions.
-SPIKE_START_SEARCH = (-14, -1)
-
-N_BASELINE_DAYS = config.BASELINE[1] - config.BASELINE[0] + 1
-N_SPIKE_DAYS = config.SPIKE[1] - config.SPIKE[0] + 1
-CATEGORICAL = ["country", "device_type"]
-NUMERIC = ["pre28", "pre7", "baseline", "baseline_mean", "spike5", "spike_diff", "spike_ratio",
-           "active_days_28", "active_days_7", "sessions_day_m1", "prior_engagement_score"]
-FAMILY = {
-    "pre28": "level", "baseline": "level", "baseline_mean": "level", "active_days_28": "level",
-    "prior_engagement_score": "level",
-    "pre7": "spike", "spike5": "spike", "spike_diff": "spike", "spike_ratio": "spike",
-    "active_days_7": "spike", "sessions_day_m1": "spike",
-}
+CAMPAIGN_START = pd.Timestamp(config.CAMPAIGN_START)
+CAMPAIGN_END = pd.Timestamp(config.CAMPAIGN_END)
+CATEGORICAL = features.CATEGORICAL
+FAMILY = {f.name: f.family for f in features.registry()}
+# Phase 2 describes pre-period behavior and given covariates; the calendar is covered by Gate A.
+NUMERIC = [c for c in features.balance_numeric() if FAMILY[c] != "calendar"]
 
 
 # ---------------------------------------------------------------------------
-# Inputs and features (days -28 to -1 only)
+# Inputs and features (days -28 to -1 only, shared Phase 3 builder)
 # ---------------------------------------------------------------------------
 def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Users, exposure, and pre-period activity through the data layer (outcome lock respected)."""
@@ -47,46 +38,16 @@ def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     return users, exposure, pre
 
 
-def daily_matrix(pre: pd.DataFrame) -> pd.DataFrame:
-    """Users x relative day (-28 .. -1) matrix of sessions."""
-    mat = pre.pivot(index="user_id", columns="rel_day", values="sessions")
-    assert mat.columns.max() <= -1 and mat.notna().all().all()
-    return mat
-
-
-def window_cols(window: tuple[int, int]) -> list[int]:
-    """Inclusive list of relative days; asserts the window ends before day 0."""
-    assert window[1] <= -1, f"feature window {window} reaches day 0 or later"
-    return list(range(window[0], window[1] + 1))
-
-
-def descriptive_features(mat: pd.DataFrame, users: pd.DataFrame, exposure: pd.DataFrame) -> pd.DataFrame:
-    """Descriptive pre-period variables (plan Section 3 definitions), one row per user."""
-    f = pd.DataFrame(index=mat.index)
-    f["pre28"] = mat[window_cols(config.PRE)].sum(axis=1)
-    f["pre7"] = mat[window_cols(config.PRE7)].sum(axis=1)
-    f["baseline"] = mat[window_cols(config.BASELINE)].sum(axis=1)
-    f["baseline_mean"] = f["baseline"] / N_BASELINE_DAYS
-    f["spike5"] = mat[window_cols(config.SPIKE)].sum(axis=1)
-    f["spike_diff"] = f["spike5"] / N_SPIKE_DAYS - f["baseline_mean"]
-    f["spike_ratio"] = ((f["spike5"] / N_SPIKE_DAYS + config.SPIKE_RATIO_OFFSET)
-                        / (f["baseline_mean"] + config.SPIKE_RATIO_OFFSET))
-    f["active_days_28"] = (mat[window_cols(config.PRE)] > 0).sum(axis=1)
-    f["active_days_7"] = (mat[window_cols(config.PRE7)] > 0).sum(axis=1)
-    f["sessions_day_m1"] = mat[-1]
-    f = f.reset_index()
-    f = (f.merge(users[["user_id", "prior_engagement_score", "country", "device_type"]], on="user_id",
-                 validate="one_to_one")
-          .merge(exposure[["user_id", "exposed", "exposure_date"]], on="user_id", validate="one_to_one"))
-    assert np.isclose(f["pre28"], f["baseline"] + f["spike5"]).all()
-    return f
-
-
 # ---------------------------------------------------------------------------
 # Step 2: unadjusted SMDs
 # ---------------------------------------------------------------------------
 def smd_table(feat: pd.DataFrame) -> pd.DataFrame:
-    """Unadjusted balance table, exposed vs unexposed, sorted by |SMD| descending."""
+    """Unadjusted balance table, exposed vs unexposed, sorted by |SMD| descending.
+
+    Uses the Phase 3 feature definitions (src/features.py), so Phase 2 and Phase 4
+    describe the same variables. baseline_mean is not listed: it is baseline / 23 and
+    has the same SMD and variance ratio.
+    """
     X = diagnostics.covariate_frame(feat, NUMERIC, CATEGORICAL)
     bal = diagnostics.balance_table(X, feat["exposed"], smd_flag=config.TARGETING_SMD_FLAG)
     bal["family"] = bal["variable"].map(FAMILY).fillna("categorical")
@@ -122,7 +83,7 @@ def spike_start(curves: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     steps, summary = [], []
     for g in (1, 0):
         m = curves[curves["exposed"] == g].set_index("rel_day")["mean"]
-        step = (m - m.shift(1)).loc[SPIKE_START_SEARCH[0]:SPIKE_START_SEARCH[1]]
+        step = (m - m.shift(1)).loc[config.SPIKE_SEARCH[0]:config.SPIKE_SEARCH[1]]
         ranked = step.sort_values(ascending=False)
         for day, val in step.items():
             steps.append({"group": plots.LABELS[g], "exposed": g, "rel_day": day, "step": val,
@@ -247,8 +208,7 @@ def main_compute() -> dict:
     """Compute every Phase 2 result and write the CSV tables."""
     OUT.mkdir(parents=True, exist_ok=True)
     users, exposure, pre = load_inputs()
-    mat = daily_matrix(pre)
-    feat = descriptive_features(mat, users, exposure)
+    feat = features.build_features(pre, users, exposure)
     bal = smd_table(feat)
     curves = daily_curves(pre, exposure)
     spike, steps = spike_start(curves)
@@ -292,12 +252,17 @@ def targeting_rule(bal: pd.DataFrame, spike: pd.DataFrame) -> tuple[str, bool]:
     """Written targeting rule naming every flagged variable and the spike window. Returns (text, passed)."""
     flagged = bal[bal["flag"]]
     sp = spike.set_index("exposed")
-    level = flagged[flagged["family"] == "level"]
-    spk = flagged[flagged["family"] == "spike"]
-    cat = flagged[flagged["family"] == "categorical"]
+    groups = [("Level", "level"), ("Consistency", "consistency"), ("Spike", "spike"), ("Recency", "recency"),
+              ("Trend", "trend"), ("Given score", "given"), ("Platform and market", "categorical")]
+    parts = [f"({i}) {label}: {fmt_vars(flagged[flagged['family'] == fam])}"
+             for i, (label, fam) in enumerate([g for g in groups if (flagged["family"] == g[1]).any()], start=1)]
     not_flagged = bal[~bal["flag"]]
-    level_range = (level["abs_smd"].min(), level["abs_smd"].max()) if len(level) else (np.nan, np.nan)
+    lc = bal[bal["family"].isin(["level", "consistency"])]
+    level_range = (lc["abs_smd"].min(), lc["abs_smd"].max())
     ratio_row = bal.set_index("variable").loc["spike_ratio"]
+    score_row = bal.set_index("variable").loc["prior_engagement_score"]
+    pos_levels = [v.split("=")[1] for v in flagged.loc[(flagged["family"] == "categorical") & (flagged["smd"] > 0),
+                                                       "variable"]]
     same = sp.loc[1, "spike_start_day"] == sp.loc[0, "spike_start_day"]
     start = int(sp.loc[1, "spike_start_day"])
     window_txt = (f"days {start} to {config.SPIKE[1]}" if same else
@@ -305,20 +270,17 @@ def targeting_rule(bal: pd.DataFrame, spike: pd.DataFrame) -> tuple[str, bool]:
                   f"(unexposed) to {config.SPIKE[1]}")
     text = (
         f"Exposed users differ from unexposed users before day 0 on {len(flagged)} of {len(bal)} covariates with "
-        f"unadjusted |SMD| >= {config.TARGETING_SMD_FLAG:.1f}, in three groups. "
-        f"(1) Engagement level: {fmt_vars(level)}. "
-        f"(2) The recent spike and recency: {fmt_vars(spk)}. "
-        f"(3) Platform and market: {fmt_vars(cat)}"
-        + (f"; {fmt_vars(not_flagged)} fall below the flag. " if len(not_flagged) else ". ")
+        f"unadjusted |SMD| >= {config.TARGETING_SMD_FLAG:.1f}. " + ". ".join(parts)
+        + (f". Below the flag: {fmt_vars(not_flagged)}. " if len(not_flagged) else ". ")
         + f"The spike window is {window_txt}: both groups' daily means step up on day {start} "
         f"(+{sp.loc[1, 'step_size']:.2f} sessions/day exposed, +{sp.loc[0, 'step_size']:.2f} unexposed) and every day "
         f"from {config.SPIKE[0]} to {config.SPIKE[1]} stays above every baseline day. Relative to each group's days "
         f"{config.BASELINE[0]} to {config.BASELINE[1]} mean, the spike is +{100 * (sp.loc[1, 'spike_relative_size'] - 1):.0f}% for "
-        f"exposed and +{100 * (sp.loc[0, 'spike_relative_size'] - 1):.0f}% for unexposed. Most of the separation is engagement "
-        f"level (|SMD| {level_range[0]:.2f} to {level_range[1]:.2f}); the relative spike is a secondary signal "
-        f"(spike_ratio SMD {ratio_row['smd']:+.2f}). Our reading: targeting favored already-engaged users, more often on iOS "
-        f"and in the US, at a moment of elevated recent activity, and the unexposed index date marks a spike of the same "
-        f"timing but smaller size. Evidence: `outputs/phase2/smd_unadjusted.csv`, `outputs/phase2/love_plot_unadjusted.png`, "
+        f"exposed and +{100 * (sp.loc[0, 'spike_relative_size'] - 1):.0f}% for unexposed. Most of the separation is level, "
+        f"consistency, and the score (|SMD| {level_range[0]:.2f} to {level_range[1]:.2f}; score {score_row['smd']:+.2f}); the "
+        f"relative spike is a secondary signal (spike_ratio SMD {ratio_row['smd']:+.2f}). Our reading: targeting favored "
+        f"already-engaged users, more often {' and '.join(pos_levels)} users, at a moment of elevated recent activity, and "
+        f"the unexposed index date marks a spike of the same timing but smaller size. Evidence: `outputs/phase2/smd_unadjusted.csv`, `outputs/phase2/love_plot_unadjusted.png`, "
         f"`outputs/phase2/daily_curves.png`, `outputs/phase2/spike_start.csv`."
     )
     return text, bool(len(flagged) > 0)
@@ -330,7 +292,8 @@ def targeting_rule(bal: pd.DataFrame, spike: pd.DataFrame) -> tuple[str, bool]:
 def phase1_context(users: pd.DataFrame, exposure: pd.DataFrame, pre: pd.DataFrame) -> dict:
     """Phase 1 quantities needed for H4, H6, and H8, recomputed with the Phase 1 functions."""
     per_user = user_pre28(pre, exposure)
-    tail = diagnostics.distribution_summary(per_user["pre28"], winsor_pct=config.WINSOR_PCT)
+    cap = float(np.quantile(per_user["pre28"], config.WINSOR_PCT))
+    tail = diagnostics.distribution_summary(per_user["pre28"], winsor_cap=cap)
     dorm = dormant_counts(per_user).set_index("exposed")
     ps = presignup_analysis(users, exposure, pre)
     return {"tail": tail, "dorm": dorm, "ps": ps, "unexp_share": float((exposure["exposed"] == 0).mean())}
@@ -361,16 +324,16 @@ def hunch_verdicts(r: dict, gate_a_tbl: pd.DataFrame, p1: dict) -> pd.DataFrame:
          f"Dormant users: {int(dorm['n_dormant'].sum())} of 5,000. Low-activity tail (pooled bottom decile of pre28, <= "
          f"{dorm.loc[0, 'pooled_p10_pre28']:.0f}): {pct(dorm.loc[0, 'share_of_bottom_decile'])} unexposed vs "
          f"{pct(p1['unexp_share'])} of the sample.",
-         "no dormant users exist; the low-activity tail is mostly unexposed; overlap checked in Phase 4"),
+         "not testable as stated (0 dormant users); restated as low-end overlap, checked in Phase 4"),
         ("H7", "A global February trend confounds the comparison",
          f"Unexposed, pre-period rows: raw slope {cs['raw']['slope_per_week']:+.3f} sessions/day per week "
          f"(95% CI {cs['raw']['ci_lo_per_week']:+.3f} to {cs['raw']['ci_hi_per_week']:+.3f}); holding relative day fixed "
-         f"{adj['slope_per_week']:+.3f} (95% CI {adj['ci_lo_per_week']:+.3f} to {adj['ci_hi_per_week']:+.3f}). Weekend days "
+         f"{adj['slope_per_week']:+.3f} (95% CI {adj['ci_lo_per_week']:+.3f} to {adj['ci_hi_per_week']:+.3f}; supplementary, "
+         f"assumes no index-date cohort effect). Weekend days "
          f"{cs['adj_weekend_mean']:.2f} vs weekdays {cs['adj_weekday_mean']:.2f} (adjusted means).",
-         ("no calendar trend detected once relative day is fixed (the raw rise is spike composition), though the CI "
-          "cannot exclude a small drift; index dates are balanced, so any common trend hits both groups alike; "
-          "weekly cycle cancels in 7-day windows"
-          if flat else "a calendar trend remains after holding relative day fixed")),
+         "raw rise consistent with relative-day composition (spike plus pre-spike drift); calendar drift not "
+         "separately identified; immaterial to the ATT because index dates are balanced (Gate A) and index week "
+         "enters the outcome model"),
         ("H8", "Pre-history is truncated, or signup_date is unreliable",
          f"Pre/post-signup session ratio {ps['ratio_primary']:.3f} (rule: >= {config.SIGNUP_UNRELIABLE_RATIO:.2f}); "
          f"{ps['n_affected_users']:,} users, {ps['n_pre_signup_user_days']:,} user-days, {pct(ps['share_pre_signup_days_nonzero'])} non-zero; "
@@ -401,8 +364,8 @@ def make_figures(r: dict) -> None:
     """DAG, love plot, daily curves, index date shares, calendar trend."""
     bal, sp, idx, cs = r["bal"], r["spike"].set_index("exposed"), r["idx"], r["cal_summ"]
     plots.draw_dag(OUT / "dag.png",
-                   "Assumed causal structure: six pre-exposure factors drive both exposure and sessions; "
-                   "intent is unmeasured")
+                   "Assumed causal structure: pre-exposure confounders of exposure and sessions; unmeasured intent "
+                   "also feeds engagement and the spike")
 
     n_flag = int(bal["flag"].sum())
     plots.love_plot(bal, config.TARGETING_SMD_FLAG,
@@ -423,14 +386,14 @@ def make_figures(r: dict) -> None:
 
     plots.index_share_plot(r["shares"], config.INDEX_DAILY_SHARE_DIFF_MAX,
                            f"Index dates are spread alike over Feb 1 to 14 (max daily gap "
-                           f"{100 * idx['max_abs_share_diff']:.1f} pp, index-day SMD {idx['index_day_smd']:.3f})",
+                           f"{100 * idx['max_abs_share_diff']:.2f} pp, index-day SMD {idx['index_day_smd']:.3f})",
                            OUT / "index_date_shares.png")
 
     cal = r["cal"].assign(date=lambda d: pd.to_datetime(d["date"]))
     raw, adj = cs["raw"], cs["adjusted"]
     flat = adj["ci_lo_per_week"] <= 0 <= adj["ci_hi_per_week"]
-    title = ("Unexposed users: the raw January to February rise disappears once relative day is held fixed"
-             if flat else "Unexposed users: a calendar trend remains after holding relative day fixed")
+    title = ("Unexposed users: the raw January to February rise is consistent with relative-day composition"
+             if flat else "Unexposed users: a calendar slope remains after holding relative day fixed")
     adj_df = cal.rename(columns={"mean": "raw_mean", "adj_mean": "mean", "ci_lo": "raw_lo", "ci_hi": "raw_hi",
                                  "adj_ci_lo": "ci_lo", "adj_ci_hi": "ci_hi"})
     plots.single_curve_panels(
@@ -439,8 +402,9 @@ def make_figures(r: dict) -> None:
              "subtitle": f"Raw means by date (plan view): slope {raw['slope_per_week']:+.3f} sessions/day per week "
                          f"(95% CI {raw['ci_lo_per_week']:+.3f} to {raw['ci_hi_per_week']:+.3f})"},
             {"df": adj_df, "x": "date", "ylabel": "Adjusted mean\nsessions per user-day",
-             "subtitle": f"Holding relative day fixed: slope {adj['slope_per_week']:+.3f} sessions/day per week "
-                         f"(95% CI {adj['ci_lo_per_week']:+.3f} to {adj['ci_hi_per_week']:+.3f}); dips are weekends"},
+             "subtitle": f"Supplementary, holding relative day fixed (assumes no index-date cohort effect): slope "
+                         f"{adj['slope_per_week']:+.3f} per week (95% CI {adj['ci_lo_per_week']:+.3f} to "
+                         f"{adj['ci_hi_per_week']:+.3f}); dips are weekends"},
         ],
         title, "Calendar date (pre-period rows only, 2026)", OUT / "calendar_trend_unexposed.png", plots.COLORS[0],
     )
@@ -513,9 +477,12 @@ Figure: `outputs/phase2/dag.png`.
 
 Nodes and arrows (domain knowledge, drawn before modeling):
 
-- **Prior engagement level** (measured by pre28, baseline, active days, prior_engagement_score) raises both the chance
-  of being targeted and future sessions. It is the main confounder.
-- **Recent activity spike** (days -5 to -1) drew targeting and also raises near-term sessions. The spike fades on its
+- **Prior engagement level** (measured by pre28, baseline, active days, sd and max of daily sessions, and
+  prior_engagement_score) raises both the chance of being targeted and future sessions. It is the main confounder.
+  prior_engagement_score is a measured proxy whose timing is undocumented: it is assumed to be computed before
+  exposure (Locked Decision 4), checked in Phase 3 (H3) and dropped in a Phase 7 sensitivity run.
+- **Recent activity spike** (days -5 to -1) drew targeting and also raises near-term sessions. Engagement level
+  feeds the spike (engaged users have larger absolute bursts; edge engagement -> spike). The spike fades on its
   own (regression to the mean), so comparing exposed users with their own spiked level, or with unadjusted controls,
   mixes the fade with the ad effect (H2).
 - **Country** and **device** shape both campaign delivery (inventory, platform targeting) and baseline app use.
@@ -524,17 +491,23 @@ Nodes and arrows (domain knowledge, drawn before modeling):
 - **Unobserved intent / interest in the new feature** (dashed, unmeasured) can drive both exposure (targeting models
   pick up intent signals we do not see) and sessions. It cannot be adjusted for or tested; it is the main threat to
   unconfoundedness and is addressed by the Cinelli-Hazlett sensitivity analysis in Phase 7. Intent plausibly also
-  produces part of the spike and of engagement, so conditioning on those proxies absorbs some of it, but not all.
+  produces part of the spike and of engagement (dashed edges intent -> engagement and intent -> spike), so conditioning
+  on those proxies blocks the paths that run through them but not the direct intent -> exposure and intent -> sessions
+  paths.
 - **Exposure -> sessions (days 0 to +6)** is the effect of interest (ATT).
 
 Implied adjustment set: engagement level, spike, country, device, and calendar date, all measured at or before day -1.
-No variable on or after day 0 is conditioned on, so no mediator or post-treatment collider enters the model.
+Engagement and the spike are both confounders and descendants of intent, so adjusting for them is required and opens
+no new path. No variable on or after day 0 is conditioned on, so no mediator or post-treatment collider enters the
+model.
 
 ## 2. Unadjusted SMDs (exposed vs unexposed)
 
 {md_table(bal_tbl)}
 
-{int(bal['flag'].sum())} of {len(bal)} covariates have |SMD| >= {config.TARGETING_SMD_FLAG:g}. Variance ratios outside
+Variables come from the shared Phase 3 builder (`src/features.py`). baseline_mean is omitted because it is baseline / 23
+(identical SMD and variance ratio); sessions on day -1 appears once, as lag_m1. The calendar (index_week) is covered by
+Gate A. {int(bal['flag'].sum())} of {len(bal)} covariates have |SMD| >= {config.TARGETING_SMD_FLAG:g}. Variance ratios outside
 [{config.VR_MIN}, {config.VR_MAX}] before adjustment: {vr_txt}. These matter for the Phase 4 balance gate,
 which applies the same variance-ratio bounds after weighting.
 
@@ -551,7 +524,7 @@ week exposed, {sp.loc[0, 'baseline_trend_per_week']:+.3f} unexposed), with the e
 {r['curves'].query('rel_day == @config.PRE[0]')['smd_day'].iloc[0]:.2f} on day {config.PRE[0]} to
 {r['curves'].query('rel_day == -1')['smd_day'].iloc[0]:.2f} on day -1.
 
-## 4. Spike start day (Change Log rule: largest day-over-day increase in the group mean, days {SPIKE_START_SEARCH[0]} to {SPIKE_START_SEARCH[1]})
+## 4. Spike start day (Change Log rule: largest day-over-day increase in the group mean, days {config.SPIKE_SEARCH[0]} to {config.SPIKE_SEARCH[1]})
 
 {md_table(spike_tbl)}
 
@@ -582,19 +555,22 @@ Pre-period rows of the {int(r['exposure']['exposed'].eq(0).sum()):,} unexposed u
 - **Raw means by date** (plan view) rise from {cs['mean_first_week_raw']:.2f} (first 7 dates) to {cs['mean_last_week_raw']:.2f} (last 7
   dates); slope {raw['slope_per_week']:+.3f} sessions/day per week (95% CI {raw['ci_lo_per_week']:+.3f} to {raw['ci_hi_per_week']:+.3f},
   clustered by user).
-- **This rise is a composition effect.** Each date mixes users at different relative days: the first date holds only
-  Feb 1 index users at day -28, the last date only Feb 14 index users at day -1 (inside the spike). Holding relative day
-  fixed (sessions ~ date + relative day), the slope is {adj['slope_per_week']:+.3f} per week (95% CI {adj['ci_lo_per_week']:+.3f} to
+- **The raw rise is consistent with relative-day composition.** Each date mixes users at different relative days:
+  the first date holds only Feb 1 index users at day -28, the last date only Feb 14 index users at day -1 (inside the
+  spike), so later dates over-represent the spike and the pre-spike drift.
+- **Supplementary descriptive view (not a plan result).** A model with date and relative-day effects
+  (sessions ~ date + relative day) gives a calendar slope of {adj['slope_per_week']:+.3f} per week (95% CI {adj['ci_lo_per_week']:+.3f} to
   {adj['ci_hi_per_week']:+.3f}); adjusted means go from {cs['mean_first_week_adj']:.2f} to {cs['mean_last_week_adj']:.2f}.
-  {"We find no calendar trend once relative day is held fixed." if flat else "A calendar trend remains after holding relative day fixed."}
-  The interval is wide because calendar date and relative day are separated only by the
-  {(CAMPAIGN_END - CAMPAIGN_START).days + 1}-day spread of index dates. Its upper end ({adj['ci_hi_per_week']:+.3f}) is comparable to the
-  unexposed pre-spike drift ({sp.loc[0, 'baseline_trend_per_week']:+.3f} per week, Section 4), so a slow calendar drift and a slow
-  drift in relative time cannot be cleanly told apart.
+  **Identifying assumption:** in the pre-period, calendar day = index day + relative day + a constant, so the slope
+  "holding relative day fixed" is the same quantity as a gradient across index-date cohorts. The model reads it as a
+  calendar slope only if there is no index-date cohort effect among unexposed users (no systematic difference in
+  activity level between users indexed early and late in the campaign). A calendar drift offset by an opposite cohort
+  difference would look the same, so calendar drift is not separately identified. The interval is also wide because
+  only the {(CAMPAIGN_END - CAMPAIGN_START).days + 1}-day spread of index dates separates calendar from relative time.
 - **Weekly cycle.** Adjusted means are {cs['adj_weekend_mean']:.2f} on weekends vs {cs['adj_weekday_mean']:.2f} on weekdays. Every 7-day
   window contains each weekday once, so this cancels in the outcome and in 7-day features (plan Section 9).
-- Since index dates are balanced across groups (Gate A), a common calendar pattern would affect both groups alike,
-  and index week enters the outcome model (plan Section 9) to absorb any residual drift.
+- **Why this does not affect the ATT design:** index dates are balanced across groups (Gate A), so a common calendar
+  pattern affects both groups alike, and index week enters the outcome model (plan Section 9).
 
 ## Gate A: index date validity
 
@@ -623,10 +599,8 @@ Pre-period rows of the {int(r['exposure']['exposed'].eq(0).sum()):,} unexposed u
 
 ## Open questions
 
-- The spike start search window (days {SPIKE_START_SEARCH[0]} to {SPIKE_START_SEARCH[1]}) comes from the Change Log and is not in
-  `src/config.py`.
-- The plan's calendar-trend step specifies raw means by date. We add a relative-day-adjusted view because raw means
-  confound calendar time with relative-day composition; the plan text does not cover this.
+- The plan's calendar-trend step specifies raw means by date, which remain the plan result. The relative-day-adjusted
+  view is supplementary and descriptive; its identifying assumption (no index-date cohort effect) is stated in Section 6.
 """
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(text)
@@ -651,7 +625,6 @@ def main() -> None:
     r["cal"].to_csv(OUT / "calendar_trend_unexposed.csv", index=False)
     ga.to_csv(OUT / "gate_a.csv", index=False)
     hunches.to_csv(OUT / "hunch_verdicts.csv", index=False)
-    r["feat"].drop(columns=["exposure_date"]).to_csv(OUT / "descriptive_features.csv", index=False)
 
     make_figures(r)
     write_report(r, ga, rule, rule_pass, hunches)

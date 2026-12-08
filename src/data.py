@@ -37,7 +37,8 @@ def build_activity_pre() -> pd.DataFrame:
     """Write the derived pre-period file (days -28 to -1). Run once by the project owner."""
     act = _read_raw_activity_with_rel_day()
     pre = act[act["rel_day"].between(*config.PRE)].copy()
-    assert pre["rel_day"].max() <= -1
+    if pre["rel_day"].max() > -1:
+        raise ValueError("Pre-period file would contain day 0 or later")
     config.DERIVED.mkdir(parents=True, exist_ok=True)
     pre.to_csv(config.ACTIVITY_PRE, index=False)
     return pre
@@ -46,7 +47,8 @@ def build_activity_pre() -> pd.DataFrame:
 def load_activity_pre() -> pd.DataFrame:
     """Pre-period activity, days -28 to -1. Columns: user_id, date, sessions, rel_day."""
     pre = pd.read_csv(config.ACTIVITY_PRE, parse_dates=["date"])
-    assert pre["rel_day"].max() <= -1, "Pre-period file contains day 0 or later"
+    if pre["rel_day"].max() > -1:
+        raise ValueError("Pre-period file contains day 0 or later")
     return pre
 
 

@@ -22,10 +22,8 @@ OUT = config.OUTPUTS / "phase1"
 REPORT = config.REPORTS / "phase1_gate.md"
 STRUCTURE_JSON = OUT / "full_file_structure.json"
 
-# Campaign window from plan Section 6 (problem statement). Not in config; see the
-# Phase 1 report's open questions.
-CAMPAIGN_START = pd.Timestamp("2026-02-01")
-CAMPAIGN_END = pd.Timestamp("2026-02-14")
+CAMPAIGN_START = pd.Timestamp(config.CAMPAIGN_START)
+CAMPAIGN_END = pd.Timestamp(config.CAMPAIGN_END)
 
 N_PRE_DAYS = config.PRE[1] - config.PRE[0] + 1
 
@@ -70,9 +68,11 @@ def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
 
 
 def load_full_structure() -> dict:
-    """Structural counts of the full activity file (no session totals after day -1)."""
-    if STRUCTURE_JSON.exists():
-        return json.loads(STRUCTURE_JSON.read_text())
+    """Structural counts of the full activity file, recomputed on every run.
+
+    Calls data.full_file_structure(), the counts-only path allowed by plan Principle 2
+    (no session totals after day -1), and writes the result to JSON for the record.
+    """
     struct = data.full_file_structure()
     OUT.mkdir(parents=True, exist_ok=True)
     STRUCTURE_JSON.write_text(json.dumps(struct, indent=1))
@@ -181,9 +181,10 @@ def session_distributions(pre: pd.DataFrame, per_user: pd.DataFrame, exposure: p
     daily = pre.merge(exposure[["user_id", "exposed"]], on="user_id", validate="many_to_one")
     rows = []
     for measure, frame, col in [("daily sessions (user-day)", daily, "sessions"), ("pre28 (user)", per_user, "pre28")]:
+        pooled_cap = float(np.quantile(frame[col], config.WINSOR_PCT))   # same cap for every row (Phase 7 rule)
         for label, mask in [("All", np.ones(len(frame), bool)), ("Exposed", frame["exposed"] == 1),
                             ("Unexposed", frame["exposed"] == 0)]:
-            summ = diagnostics.distribution_summary(frame.loc[mask, col], winsor_pct=config.WINSOR_PCT)
+            summ = diagnostics.distribution_summary(frame.loc[mask, col], winsor_cap=pooled_cap)
             rows.append({"measure": measure, "group": label, **summ})
     return pd.DataFrame(rows)
 
@@ -380,12 +381,12 @@ def write_report(checks: pd.DataFrame, dist: pd.DataFrame, dormant: pd.DataFrame
     dist_tbl = dist.assign(
         n=dist["n"].map(fmt_int), mean=dist["mean"].map("{:.2f}".format), sd=dist["sd"].map("{:.2f}".format),
         skewness=dist["skewness"].map("{:.2f}".format), poisson_ref_skew=dist["poisson_ref_skew"].map("{:.2f}".format),
+        nb_ref_skew=dist["nb_ref_skew"].map("{:.2f}".format), winsor_cap=dist["winsor_cap"].map("{:.2f}".format),
         p99=dist["p99"].map("{:.0f}".format), max=dist["max"].map("{:.0f}".format),
         dispersion_index=dist["dispersion_index"].map("{:.2f}".format),
         share_top1pct=dist["share_top1pct"].map(pct), winsor_mean_change_pct=dist["winsor_mean_change_pct"].map("{:.2f}%".format),
-        right_skew_vs_poisson=dist["right_skew_vs_poisson"].map({True: "yes", False: "no"}),
-    )[["measure", "group", "n", "mean", "sd", "skewness", "poisson_ref_skew", "p99", "max", "dispersion_index",
-       "share_top1pct", "winsor_mean_change_pct", "right_skew_vs_poisson"]]
+    )[["measure", "group", "n", "mean", "sd", "skewness", "poisson_ref_skew", "nb_ref_skew", "p99", "max",
+       "dispersion_index", "share_top1pct", "winsor_cap", "winsor_mean_change_pct"]]
 
     dorm_tbl = dormant.assign(
         share_dormant=dormant["share_dormant"].map(lambda x: pct(x, 2)),
@@ -422,14 +423,13 @@ def write_report(checks: pd.DataFrame, dist: pd.DataFrame, dormant: pd.DataFrame
             "- Days before signup_date are treated as missing rather than zero."
         )
 
-    heavy_daily = "yes" if dly["right_skew_vs_poisson"] else "no"
-    heavy_p28 = "yes" if p28["right_skew_vs_poisson"] else "no"
 
     text = f"""# Phase 1 Gate: Data Integrity
 
 Plan reference: Section 7. Inputs: users, exposure, the derived pre-period activity file (days -28 to -1), and the
-saved structural counts of the full activity file (`outputs/phase1/full_file_structure.json`). No session value from
-day 0 onward was read.
+structural counts of the full activity file. The counts are recomputed on every run by `data.full_file_structure()`
+(the counts-only path allowed by plan Principle 2) and saved to `outputs/phase1/full_file_structure.json`. No session
+value from day 0 onward was read.
 
 **Gate result: {gate}.** {len(hard) - n_fail} of {len(hard)} pass/fail checks pass; {n_fail} fail. A written decision for
 each anomaly is given below.
@@ -445,17 +445,20 @@ outcome of the pre-registered signup rule. INFO is descriptive.
 
 {md_table(dist_tbl)}
 
-- `poisson_ref_skew` = 1 / sqrt(mean), the skewness of a Poisson count with the same mean. Right skew is flagged
-  when the observed skewness exceeds it. `dispersion_index` = variance / mean (1 for Poisson).
-- `winsor_mean_change_pct` is the change in the mean when values are capped at the pooled {100 * config.WINSOR_PCT:.0f}th percentile
-  (the Phase 7 rule), computed here on pre-period data only.
-- Daily sessions: skewness {dly['skewness']:.2f} vs Poisson reference {dly['poisson_ref_skew']:.2f} (right skew flag: {heavy_daily});
+- Reference skewness values: `poisson_ref_skew` = 1 / sqrt(mean) (Poisson count with the same mean);
+  `nb_ref_skew` = 2 SD / mean - 1 / SD (negative binomial with the same mean and variance). `dispersion_index` =
+  variance / mean (1 for Poisson). The Poisson reference is exceeded by any heterogeneous population, so the NB
+  reference is the informative one.
+- `winsor_cap` is the pooled {100 * config.WINSOR_PCT:.0f}th percentile of each measure, applied to every row (the Phase 7 rule);
+  `winsor_mean_change_pct` is the change in that row's mean under the pooled cap. Pre-period data only.
+- Daily sessions: skewness {dly['skewness']:.2f} vs NB reference {dly['nb_ref_skew']:.2f} (Poisson {dly['poisson_ref_skew']:.2f});
   dispersion index {dly['dispersion_index']:.2f}; p99 = {dly['p99']:.0f}, max = {dly['max']:.0f} ({dly['max_over_p99']:.2f} x p99).
-- pre28: skewness {p28['skewness']:.2f} vs Poisson reference {p28['poisson_ref_skew']:.2f} (right skew flag: {heavy_p28});
-  p99 = {p28['p99']:.0f}, max = {p28['max']:.0f} ({p28['max_over_p99']:.2f} x p99).
-- Concentration is low: the top 1% of users hold {pct(p28['share_top1pct'])} of pre-period sessions, and capping pre28 at its p99
-  moves the mean by {p28['winsor_mean_change_pct']:.2f}%. The distributions are skewed and over-dispersed, but a few heavy users
-  do not drive the pre-period mean. Whether this carries over to the outcome is tested in Phase 7 (H4).
+- pre28: skewness {p28['skewness']:.2f} vs NB reference {p28['nb_ref_skew']:.2f} (Poisson {p28['poisson_ref_skew']:.2f});
+  p99 = {p28['p99']:.0f}, max = {p28['max']:.0f} ({p28['max_over_p99']:.2f} x p99). Relative to an NB with the same mean and
+  variance, pre28 is {"less" if p28['skewness'] < p28['nb_ref_skew'] else "more"} skewed than expected.
+- Concentration (the H4 evidence): the top 1% of users hold {pct(p28['share_top1pct'])} of pre-period sessions, and capping pre28 at
+  the pooled p99 moves the mean by {p28['winsor_mean_change_pct']:.2f}%. Whether this carries over to the outcome is tested in
+  Phase 7 (H4).
 
 Figure: `outputs/phase1/fig_session_distribution.png`.
 
@@ -521,7 +524,7 @@ Figure: `outputs/phase1/fig_presignup_sessions.png`.
 | Anomaly | Numbers | Decision | Reason |
 |---|---|---|---|
 | Sessions recorded before signup_date | {ps['n_affected_users']:,} users, {ps['n_pre_signup_user_days']:,} user-days, ratio {ps['ratio_primary']:.3f} | **Keep** all users and all recorded sessions; **do not use** signup_date (no tenure, no truncation) | Activity before signup is near the post-signup level, so the date field, not the activity, is the likely error. Excluding users would drop {pct(ps['n_affected_users'] / 5000)} of the sample for a field we do not need. Sensitivity without them in Phase 7. |
-| Right-skewed sessions | pre28 skewness {p28['skewness']:.2f}, max {p28['max']:.0f} vs p99 {p28['p99']:.0f}; top 1% hold {pct(p28['share_top1pct'])} | **Keep** | Plan Section 7: no exclusion for high activity. Values are valid integers and concentration is low. Winsorized and Poisson reruns in Phase 7 (H4). |
+| Right-skewed sessions | pre28 skewness {p28['skewness']:.2f} (NB reference {p28['nb_ref_skew']:.2f}), max {p28['max']:.0f} vs p99 {p28['p99']:.0f}; top 1% hold {pct(p28['share_top1pct'])} | **Keep** | Plan Section 7: no exclusion for high activity. Values are valid integers and concentration is low. Winsorized and Poisson reruns in Phase 7 (H4). |
 | Dormant users | {n_dormant} users | **None to decide** | No user has zero pre-period sessions. The low-activity tail is {pct(d_unexp.loc[0, 'share_of_bottom_decile'])} unexposed; overlap there is checked in Phase 4 (H6). |
 | Small category levels | {n_small} levels below {config.MIN_CATEGORY_LEVEL_N} | {"No action needed" if n_small == 0 else "Keep; review collapsing in Phase 3"} | Smallest level has {int(smallest['n_total'])} users. |
 
@@ -529,11 +532,10 @@ No key, window, or value check failed, so no fix or exclusion is required for da
 
 ## 8. Open questions
 
-- The plan sets no numeric threshold for "heavy tails". The flag above uses the Poisson reference skewness and is
-  reported with concentration measures. No decision depends on it (no exclusion; Phase 7 sensitivity runs regardless).
+- The plan sets no numeric threshold for "heavy tails". The skew checks are reported as INFO with Poisson and NB
+  references and concentration measures. No decision depends on them (no exclusion; Phase 7 sensitivity runs regardless).
 - The plan's dormant-user step (H6) assumes some fully dormant users exist; there are none. The bottom-decile
   description above is a descriptive substitute, not a new rule.
-- The campaign window (2026-02-01 to 2026-02-14) is taken from plan Section 6 and is not in `src/config.py`.
 """
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(text)
@@ -558,10 +560,10 @@ def main() -> None:
     p28 = dist[(dist["measure"] == "pre28 (user)") & (dist["group"] == "All")].iloc[0]
     dly = dist[(dist["measure"] == "daily sessions (user-day)") & (dist["group"] == "All")].iloc[0]
     for label, row in [("daily sessions", dly), ("pre28", p28)]:
-        checks.append(check("3. Session values", f"Right skew, {label} (skewness vs Poisson reference skewness)",
-                            f"{row['skewness']:.2f} vs {row['poisson_ref_skew']:.2f}", "descriptive",
-                            None, "FLAG" if row["right_skew_vs_poisson"] else "INFO"))
-    checks.append(check("3. Session values", "Concentration, pre28: top 1% share of sessions / mean change at p99 cap",
+        checks.append(check("3. Session values", f"Skewness, {label} (vs NB reference / Poisson reference)",
+                            f"{row['skewness']:.2f} (NB {row['nb_ref_skew']:.2f} / Poisson {row['poisson_ref_skew']:.2f})",
+                            "descriptive", None, "INFO"))
+    checks.append(check("3. Session values", "Concentration, pre28: top 1% share of sessions / mean change at pooled p99 cap",
                         f"{pct(p28['share_top1pct'])} / {p28['winsor_mean_change_pct']:.2f}%", "descriptive", None, "INFO"))
 
     dormant = dormant_counts(per_user)
