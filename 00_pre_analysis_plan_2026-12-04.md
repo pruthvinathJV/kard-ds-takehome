@@ -1,0 +1,383 @@
+# Pre-Analysis Plan: Effect of Ad Exposure on 7-Day App Sessions
+
+- **Date drafted:** 2026-12-04
+- **Status:** Signed off 2026-12-08. Any change after this date is recorded in the Change Log (Section 14) with date and reason.
+- **Data:** `ads_ci_users.csv`, `ads_ci_ad_exposure.csv`, `ads_ci_activity.csv`, `ads_ci_readme.md`
+
+---
+
+## 1. Disclosure
+
+During an initial exploratory look, the following outcome-based results were seen once:
+
+- the naive exposed vs unexposed difference in day 0 to +6 sessions (about 10.3 sessions)
+- a simple OLS estimate (about 3.6 sessions)
+- daily mean sessions by group for days 0 to 14
+
+These do not drive any decision below. All method choices are made by outcome-blind diagnostics and pre-period placebos. Every other check to date has used pre-period data only (days -28 to -1).
+
+---
+
+## 2. Guiding Principles
+
+1. **The question stays central.** Did ad exposure cause more sessions in the 7 days after exposure? Any step that does not serve this question is cut.
+2. **Design before outcome.** Comparison groups are built and validated without post-period sessions (Rubin's design principle). Post-period data is first opened in Phase 6. This is enforced mechanically (outcome lock):
+   - Phases 1 to 5 read only a derived file holding days -28 to -1.
+   - The data loader for day 0 onward raises an error while the config flag `OUTCOME_UNLOCKED` is False.
+   - Phase 1 checks the full file's structure only (row counts, dates, invalid values), never session totals for day 0 onward.
+   - The flag is switched only after the Phase 5 gate is approved, and the switch is recorded in the Change Log.
+3. **Leakage firewall at day 0.** Features come only from days -28 to -1. This is enforced in code by an assertion on the maximum relative day used by every feature.
+4. **Every method choice has a diagnostic behind it.** No method is chosen by habit or popularity.
+5. **Gates are mechanical and fixed now.** Pass criteria and failure actions are set in this document, before any outcome is seen.
+6. **Hunches are logged, tested, and closed** with a written verdict (Section 13).
+
+---
+
+## 3. Definitions
+
+| Term | Definition |
+|---|---|
+| Day 0 | `exposure_date` (the index date for unexposed users) |
+| Y (primary outcome) | Total sessions, days 0 to +6 |
+| Y_sens | Total sessions, days +1 to +7 |
+| pre28 | Total sessions, days -28 to -1 |
+| pre7 | Total sessions, days -7 to -1 |
+| baseline | Total sessions, days -28 to -6 (23 days); baseline_mean = baseline / 23 |
+| spike5 | Total sessions, days -5 to -1 |
+| spike_diff | spike5 / 5 minus baseline_mean |
+| spike_ratio | (spike5 / 5 + 1) / (baseline_mean + 1); the +1 avoids division by zero |
+| e(x) | Propensity score, P(exposed = 1 given pre-period features) |
+| ATT weights | Exposed: 1. Unexposed: e(x) / (1 - e(x)) |
+| SMD | Standardized mean difference: (exposed mean minus weighted control mean) / pooled unweighted SD |
+
+---
+
+## 4. Locked Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| 1 | **Primary estimand: ATT.** Secondary: ATC. | ATT answers what the campaign did for the people it reached. ATC answers "should we widen targeting?" ATE is not estimated because it needs overlap in the top-engagement tier, where controls are expected to be scarce. |
+| 2 | **Primary outcome: Y (days 0 to +6)**, as the readme suggests. Sensitivity: Y_sens (days +1 to +7). | Keeps results comparable with the readme's suggestion. The sensitivity window removes day-0 sessions that may have happened before the ad was seen. |
+| 3 | **Primary design: ATT weighting + AIPW (doubly robust).** Supporting: 1:1 nearest-neighbor matching on logit e(x), with replacement, caliper 0.2 SD of logit e(x), Abadie-Imbens standard errors. For IPW and AIPW, the full pipeline is bootstrapped (1,000 replicates, propensity refit in each, fixed seed). Any ML nuisance model is cross-fit (5 folds). | AIPW is consistent if either the propensity model or the outcome model is correct. Matching needs replacement because there are more exposed users than controls (2,825 vs 2,175). The bootstrap is invalid for matching (Abadie and Imbens, 2008). |
+| 4 | **prior_engagement_score is in the main model**, assumed to be computed before exposure. Sensitivity run without it. | The name says "prior", but its timestamp is undocumented, so this assumption is tested by the sensitivity run rather than by looking at outcomes. |
+
+---
+
+## 5. Verified Facts (pre-period only, already checked)
+
+- 5,000 users: 2,825 exposed and 2,175 unexposed. Each user has 43 days of activity (day -28 to +14). There are no missing values.
+- The pre-period spike starts at **day -5 in both groups** (unexposed daily mean 2.12 to 2.33, exposed 2.93 to 3.42) and is roughly flat before that. Unexposed index dates therefore appear tied to each user's own activity.
+- The index-date calendar distribution is similar across groups (both average Feb 7, with daily shares of 6 to 9 percent).
+- **Data issue:** 7,338 user-days (from 732 users) fall before `signup_date`, and 6,218 of them (85 percent) have non-zero sessions. `signup_date` may be unreliable. All signups are on or before Jan 28 and all index dates are on or after Feb 1, so every pre-signup day lies in the pre-period. Investigating this issue is therefore outcome-blind.
+
+---
+
+## 6. Phase 0: Problem Statement and Assumptions
+
+**Goal:** Fix exactly what is being estimated and what must be true for the estimate to be causal.
+
+**Problem statement (for the write-up):**
+> A two-week paid ad campaign (Feb 1 to Feb 14, 2026) promoted a new feature to a non-randomly selected group of existing users. Targeting favored users with higher prior engagement and recent activity spikes. We estimate the average treatment effect on the treated (ATT): among users who entered the campaign, how many additional app sessions did they have in the 7 days starting on their entry date (day 0 to day +6), compared with what they would have had without the campaign? Because exposure was not randomized, we estimate the counterfactual from unexposed users who look the same on all pre-period behavior, and we state and stress-test every assumption this requires.
+
+**Treatment definition:** "Entered the campaign on date d." Dose varies. A Feb 1 entrant had the campaign running on all 7 days of their outcome window, while a Feb 14 entrant had about 0 more campaign days. The estimate is therefore an average over a mix of exposure intensities, and dose is examined in Phase 8 (H14).
+
+**Assumptions:**
+
+| Assumption | Statement | How it is addressed |
+|---|---|---|
+| Unconfoundedness | Given pre-period behavior and the given covariates, exposure is as good as random | Cannot be tested directly. Supported by balance (Phase 4) and placebos (Phase 5). Stress-tested by Cinelli-Hazlett sensitivity analysis (Phase 7). |
+| Overlap | Every exposed user has comparable unexposed users | Propensity overlap plots and a trimming rule (Phase 4) |
+| SUTVA | One user's exposure does not change another user's sessions, and there are no hidden versions of treatment beyond dose | Stated as an assumption. Dose is handled by H14. Network spillover is assumed small for an individual-use app. |
+| First impression, no anticipation | `exposure_date` is the first impression, and users do not change behavior before it because of the campaign | Evidence: unexposed users show the same day -5 spike, so the ad cannot have caused it. Tested further by the with vs without spike features run (Phase 7). |
+| Index date validity | Unexposed index dates are fair comparison moments | Phase 2 gate (H1, H10) |
+| Treatment misclassification | Some "unexposed" users may have seen ads | Stated as a limitation. It biases the estimate toward zero, so it makes the estimate conservative. |
+
+**Why:** The estimand determines the weights, the trimming rule, and what the memo can claim. Writing down assumptions now means each one has a planned test.
+
+**Gate:**
+- **Pass:** The problem statement, treatment definition, and assumption table are signed off.
+- **If it fails:** Revise this section before Phase 1 starts.
+
+---
+
+## 7. Phase 1: Data Integrity (no outcome analysis)
+
+**Goal:** Trust the data before modeling it.
+
+**Steps:**
+1. **Keys and joins:** 5,000 unique `user_id` values, identical across all 3 files. No duplicate user-days. Row counts are unchanged after each join.
+2. **Complete windows:** Every user has exactly one row for each relative day from -28 to +14, with consecutive dates.
+3. **Session values:** No negatives or non-integers. Describe the distribution and tails of daily pre-period sessions and of pre28 (skewness, 99th percentile, maximum).
+4. **Dormant users:** Count users with zero sessions in days -28 to -1, by group.
+5. **Category levels:** Counts of country and device by group. Flag any level with fewer than 50 users.
+6. **Pre-signup sessions:** For the 732 affected users, compare mean daily sessions on pre-signup days with mean daily sessions on post-signup days. Both sets of days are restricted to days -28 to -1. Also compare the share of affected users by group.
+
+**Why:** Silent join errors, missing days, or a bad date field would corrupt every feature built later. If `signup_date` is wrong, any tenure or truncation logic would add error rather than remove it.
+
+**Gate:**
+- **Pass criteria:** Keys, windows, and values pass as stated. A written decision is made for each anomaly (keep, fix, or exclude) with a reason.
+- **Signup rule (fixed now):** If the mean daily sessions before signup is at least 50 percent of the post-signup pre-period mean for the same users, `signup_date` is declared unreliable. In that case:
+  - no truncation adjustment is applied
+  - tenure is excluded from the primary model
+  - a sensitivity run excludes the 732 affected users
+
+  Otherwise, `signup_date` is trusted. Tenure and a new-user flag enter the feature set, and days before signup are treated as missing rather than zero.
+- **Heavy tails:** No user is excluded for high activity in the primary analysis. Winsorization is a Phase 7 sensitivity check.
+- **If it fails:** A key or window failure stops the analysis until it is fixed and documented.
+
+---
+
+## 8. Phase 2: Assignment Mechanism
+
+**Goal:** Reverse-engineer how targeting worked, because the eligible methods depend on it.
+
+**Steps:**
+1. **Causal DAG from domain knowledge:**
+   - prior engagement, the recent activity spike, country, device, and calendar date each affect both exposure and future sessions
+   - the spike also fades on its own (regression to the mean)
+   - unobserved intent or interest in the new feature affects both exposure and sessions; this is the main threat that cannot be tested
+2. **SMDs** for every pre-period variable, exposed vs unexposed, before any adjustment.
+3. **Daily pre-period curves** (days -28 to -1) by group, to confirm the size and start day of the spike.
+4. **Index date distribution** by group: daily shares and an SMD on the index day number.
+5. **Calendar trend** among unexposed users only: mean daily sessions by calendar date, restricted to dates in each user's pre-period.
+
+**Why:** Unconfoundedness only holds if we condition on the signals targeting used. The DAG says which variables those should be, and the data confirms or corrects that.
+
+**Gate A, index date validity (separate written finding):**
+- **Pass:** All of the following hold:
+  - the index-day SMD is below 0.1
+  - no calendar day differs in share by more than 3 percentage points between groups
+  - both groups show a spike starting on the same relative day
+- **Interpretation if it passes:** Both groups' index dates are moments when a user was evaluated for targeting, and the spike is part of how the index date was defined.
+- **If it fails:** Add index date to the propensity model, and record index date validity as a key limitation in the memo.
+
+**Gate B, targeting rule:**
+- **Pass:** A written description of the targeting rule exists, naming every variable with unadjusted |SMD| of at least 0.1 and the spike window, and it is backed by the curves and SMD table.
+- **If it fails:** If no pre-period differences appear, that contradicts the readme. Recheck the joins from Phase 1 before continuing.
+
+---
+
+## 9. Phase 3: Feature Engineering (days -28 to -1 only)
+
+**Goal:** Capture every signal targeting could have used, each with a documented reason.
+
+**Steps:**
+
+| Family | Features | Reason |
+|---|---|---|
+| Level | pre28, pre7, baseline (days -28 to -6) | Normal engagement level. The main confounder. |
+| Spike | spike5 (days -5 to -1), spike_diff, spike_ratio, and each of days -7 to -1 as separate features | Targeting favored spikes, and the spike starts at day -5. Using separate daily features lets the model learn the spike's shape without depending on one window choice. |
+| Recency | Sessions on day -1, days since last active (capped at 28) | Very recent activity drives both targeting and near-term use. |
+| Consistency | Active days in days -7 to -1 and in days -28 to -1, std of daily sessions, max daily sessions | A steady user and a bursty user with the same total behave differently. |
+| Trend | OLS slope of daily sessions over days -28 to -6 | Separates rising or fading users from the spike. The spike days are excluded so trend and spike measure different things. |
+| Given | prior_engagement_score, country, device | Provided covariates |
+| Tenure | Days from signup to index date, new-user flag | **Only if Phase 1 trusts `signup_date`** |
+| Calendar | Index week (Feb 1 to 7 vs Feb 8 to 14) | Absorbs global time trends. Goes in the outcome model, and in the propensity model only if Gate A finds the date distributions differ. |
+
+- **Functional form:** Continuous features enter the logistic propensity model as natural cubic splines (4 degrees of freedom).
+- **Exact linear dependencies are removed from the model:** pre28 equals baseline plus spike5, and spike5 equals the sum of days -5 to -1. All of these are still balance-checked in Phase 4.
+- **Engagement score timing check (pre-period only):** Correlate prior_engagement_score with mean daily sessions in each pre-period week (days -28 to -22, -21 to -15, -14 to -8, -7 to -1).
+  - If the correlation rises toward day -1, the score was likely computed near the index date.
+  - The outcome is never used for this check.
+  - Under Locked Decision 4, the score stays in the main model whatever this check shows. The result is reported, and the without-score run in Phase 7 covers the risk.
+- **Day of week:** Every 7-day window contains each weekday exactly once, so day-of-week effects cancel in both the outcome and the 7-day features.
+
+**Why:** Every feature has a domain reason tied to the targeting rule or to future sessions, which avoids including variables just because they are available.
+
+**Gate:**
+- **Pass:** Every column in the feature table has a documented reason, and the code asserts that the maximum relative day used by any feature is -1.
+- **If it fails:** If the assertion fails, the feature is rebuilt or dropped. No exceptions.
+
+---
+
+## 10. Phase 4: Design Stage (outcome stays hidden)
+
+**Goal:** Build a weighted comparison group that matches the exposed group on all pre-period features, without looking at post-period sessions.
+
+**Steps:**
+1. **Propensity model:** Logistic regression with the Phase 3 features and splines. Coefficients are checked against the Phase 2 targeting rule as a consistency check. Gradient boosting (cross-fit) is used only if logistic regression fails the balance gate. The model is judged on balance, not AUC. An AUC above 0.9 is treated as an overlap warning.
+2. **Overlap:**
+   - Plot e(x) by group.
+   - **Primary trimming rule:** drop exposed users whose e(x) is above the maximum e(x) among unexposed users (common support).
+   - For ATT, only dropping exposed users changes the estimand, so report the number and percent of exposed users trimmed. If more than 10 percent are trimmed, the estimand is relabeled "ATT on the common-support population" in all outputs.
+3. **Balance:**
+   - Compute SMDs and variance ratios under ATT weights, for every covariate.
+   - Include squared terms of baseline, spike5, pre28, and prior_engagement_score.
+4. **Weight diagnostics:** Report the Kish effective sample size of the weighted control group and the largest single control's share of total control weight.
+5. **Held-out balance check:** Refit the propensity model without "max daily sessions (days -28 to -1)" and confirm it still balances. Then return it to the model.
+6. **Weighted pre-period curves:** Plot exposed vs weighted control daily curves for days -28 to -1. Because the daily lags are model inputs, these curves are reported as descriptive only, not as independent proof.
+7. **ATC overlap (secondary estimand):** The ATC needs exposed look-alikes for unexposed users, which may be scarce at the low end (dormant users, H6).
+   - ATC weights: unexposed users get 1, and exposed users get (1 - e(x)) / e(x).
+   - ATC trimming rule: drop unexposed users whose e(x) is below the minimum e(x) among exposed users. Report the number and percent dropped. If more than 10 percent are dropped, the estimand is relabeled "ATC on the common-support population".
+
+**Why:** Balance is what makes the comparison credible. The held-out check tests whether balance extends beyond the variables the model was given.
+
+**Gate:**
+- **Pass criteria:** All of the following hold:
+  - every covariate and squared term has |SMD| below 0.1
+  - every variance ratio is between 0.5 and 2
+  - the held-out variable has |SMD| below 0.1
+  - the control effective sample size is at least 25 percent of the unexposed count
+  - no single control carries more than 1 percent of total control weight
+- **If it fails:**
+  - On the first failure, return to Phase 3 for missing features or add interactions.
+  - On the second failure, switch to cross-fit gradient boosting.
+  - If weight diagnostics alone fail, apply the trimming rule and report the change.
+- **No effect is estimated until this gate passes.**
+- **ATC gate (secondary, does not block the ATT):** Under ATC weights, the same balance and weight criteria must hold: |SMD| below 0.1, variance ratios between 0.5 and 2, an exposed effective sample size of at least 25 percent of the exposed count, and no single exposed user carrying more than 1 percent of total exposed weight. If this gate fails after the same fallback steps, the ATC is reported as "not estimable under this design" rather than estimated.
+
+---
+
+## 11. Phase 5: Method Choice by Evidence
+
+**Goal:** Confirm the primary estimator with outcome-blind evidence before it is run on the real outcome.
+
+**Steps:**
+1. **Pre-period placebo:**
+   - Rebuild the level, recency, consistency, trend, and given features using days -28 to -15 only.
+   - Refit the propensity model on these features.
+   - Estimate the "effect" on placebo outcome = total sessions, days -14 to -8.
+   - The ads cannot affect the past, so a valid method should return about zero.
+   - Run the placebo for AIPW, IPW, regression adjustment, matching, and DiD (pre window days -21 to -15).
+2. **Stated limitation:** Actual exposure depended on the day -5 to -1 spike, which the placebo cannot reproduce. The placebo therefore tests the handling of level and trend confounding, not spike confounding. A placebo window inside the spike (days -5 to -1) would fail by design, because the spike itself drove targeting. That is evidence for conditioning on the spike, not a flaw in the method.
+3. **DiD as a bound, not a rejected method:**
+   - Lagged-outcome adjustment (AIPW) and DiD rely on different identifying assumptions and bracket the true effect (Angrist and Pischke, *Mostly Harmless Econometrics*, ch. 5).
+   - Two DiD versions are pre-specified:
+     - (a) spike-anchored, with pre window days -7 to -1
+     - (b) baseline-anchored, using 7 times baseline_mean as the pre value
+   - Selection on a transient positive spike means spike-anchored DiD assumes exposed users would have stayed at their spiked level, so it likely **understates** the effect.
+
+**Why:** A placebo with a known answer of zero is the most direct outcome-blind test of whether a method removes selection bias.
+
+**Gate:**
+- **Placebo pass:** |placebo estimate| is at most 0.1 SD of the placebo outcome among exposed users. The 95 percent CI is reported but is not the pass rule, because with n = 5,000 a CI can exclude zero for a trivially small bias.
+- **Primary estimator:** AIPW is confirmed as primary, in writing, if it passes both the placebo and the Phase 4 gate.
+- **If AIPW fails:** Return to Phase 3 once and rerun Phases 4 and 5. If it fails again, the result is reported as a bracket (DiD to AIPW), with the memo's language downgraded to "suggestive".
+- Methods that fail the placebo are shown in the reconciliation table but are labeled as failing.
+
+---
+
+## 12. Phases 6 to 9
+
+### Phase 6: Estimation
+
+**Goal:** Estimate the effect with the pre-committed method. This is the first time post-period sessions are used.
+
+**Steps:**
+1. **Primary:** AIPW ATT on Y with a 95 percent percentile bootstrap CI (1,000 replicates, full pipeline refit, fixed seed). The outcome model is linear regression on the Phase 3 features plus index week.
+2. **Secondary:** AIPW ATC with the same procedure, only if the Phase 4 ATC gate passed.
+3. **Supporting estimates, side by side:** ATT-weighted IPW, regression adjustment, matching (Abadie-Imbens SE), and both DiD bounds.
+4. **Reconciliation table:** naive, then regression, then matching, then IPW, then AIPW. No layer is assumed to shrink the estimate.
+5. **Estimator agreement:** Bootstrap the difference between AIPW and each supporting estimator, rather than comparing overlapping CIs. Estimates from the same data are correlated, so overlapping CIs are a weak test.
+6. **Absolute and relative lift:**
+   - Absolute: extra sessions per exposed user.
+   - Relative: ATT divided by the estimated counterfactual mean Y(0) among exposed users, with a bootstrap CI on the ratio.
+
+**Why:** Estimates side by side show how much each layer of adjustment matters. Pre-commitment prevents choosing the most favorable number.
+
+**Gate:**
+- **Pass:** AIPW remains the headline estimate in all cases.
+- **If it fails:** If the bootstrap CI of the difference between AIPW and IPW or matching excludes zero, investigate (functional form, overlap, influential weights) and report the discrepancy in the memo. The primary estimator is not switched.
+
+### Phase 7: Robustness and Sensitivity
+
+**Goal:** Show what it would take to change the conclusion.
+
+**Steps:**
+
+| Test | Purpose |
+|---|---|
+| Y_sens (days +1 to +7) | Day-0 sessions may precede the impression (H5) |
+| Outcome winsorized at the pooled 99th percentile; Poisson outcome model in AIPW | Heavy users or count structure driving the effect (H4) |
+| With vs without spike features | How much the spike confounds the result. It also bounds the risk that exposure timing is wrong (H12). |
+| With vs without prior_engagement_score | Locked Decision 4, score timing (H3) |
+| Leave-one-feature-family-out | Which feature families the estimate depends on |
+| Excluding the 732 pre-signup users | Data quality (H8), only if Phase 1 declares `signup_date` unreliable |
+| Trimming at 0.05/0.95 and 0.10/0.90; overlap weights | Stability at the overlap edges |
+| Shuffled-label placebo (200 permutations) | **Code check only:** confirms the pipeline returns about zero when there is no signal. It does not test identification. |
+| Cinelli-Hazlett sensitivity on the linear outcome model | How strong an unobserved confounder would have to be to explain the effect away, benchmarked against prior_engagement_score and pre7 |
+| Days +7 to +14 (descriptive) | Whether the effect persists or fades |
+| Optional: wild cluster bootstrap by index date | Shared calendar shocks. With only 14 clusters, standard cluster-robust SEs are unreliable. |
+
+**Why:** Unconfoundedness cannot be tested, so the honest approach is to show how fragile or robust the estimate is.
+
+**Gate:**
+- **Conclusion holds if:** The ATT keeps its sign and its 95 percent CI excludes zero under Y_sens, winsorization, Poisson, without the score, both trimming thresholds, and overlap weights.
+- **Robustness label:** The result is labeled "robust to unobserved confounding" only if it stays positive under a confounder as strong as prior_engagement_score. The pre7 benchmark is reported as a stress case.
+- **If it fails:** The memo names each condition under which the conclusion weakens.
+
+### Phase 8: Heterogeneity and Business Meaning (secondary)
+
+**Goal:** Turn the estimate into a targeting decision without fishing.
+
+**Steps:**
+1. **Pre-specified segments only:**
+   - Engagement tier: pooled terciles of prior_engagement_score (H9).
+   - Spike: spike_ratio above vs at or below the pooled median.
+   - Exposure week: Feb 1 to 7 vs Feb 8 to 14, as a proxy for dose (H14).
+2. **Segment ATTs come from AIPW within each segment.** The difference across segments is tested with Holm correction across the 3 segment tests.
+3. **Key business question:** Did targeting pick users the ad moved, or users who would have engaged anyway? Answered by comparing lift across engagement tiers.
+4. **Incremental sessions** = ATT times the number of exposed users in the estimation population.
+5. **State these gaps:**
+   - CIs are wide in the top tier because controls are scarce.
+   - There is no cost data, so no ROI.
+   - Sessions measure engagement, not adoption of the new feature.
+6. **Recommendation:** Run randomized holdouts in future campaigns.
+
+**Why:** Segment results guide future targeting. Pre-specifying them and correcting for multiple tests prevents false discoveries.
+
+**Gate:**
+- **Pass:** The three segments above are labeled confirmatory (secondary). Any other cut is labeled exploratory and kept out of the memo's recommendation.
+- **If it fails:** A segment with fewer than 100 effective controls is reported as "insufficient overlap", with no estimate.
+
+### Phase 9: Deliverables
+
+**Goal:** A reproducible, decision-ready package.
+
+**Steps:**
+1. **Notebook:** Organized by phase, runs top to bottom with a fixed seed, and states each gate result. Dependencies are listed in `requirements.txt`.
+2. **Memo for marketing (1 to 2 pages):** The answer first, then confidence, assumptions, limitations, and the recommendation.
+3. **Four key visuals:**
+   - raw vs weighted pre-period daily curves
+   - balance (love) plot
+   - estimate reconciliation chart
+   - sensitivity result (Cinelli-Hazlett contour or a robustness forest plot)
+4. **The final hunch log**, with every hunch closed.
+
+**Why:** Reviewers judge reasoning and communication as much as the number.
+
+**Gate:**
+- **Pass:** The notebook reruns cleanly from a fresh kernel and reproduces every number in the memo.
+- **If it fails:** Fix it before submission.
+
+---
+
+## 13. Hunch Log
+
+| # | Hunch | Test | Phase | Status |
+|---|---|---|---|---|
+| H1 | Unexposed index dates mimic the exposed calendar | Daily shares and index-day SMD by group | 2 | Open (preliminary: distributions similar) |
+| H2 | Spike-driven regression to the mean biases the naive estimate and DiD | Pre-period curves; spike-anchored vs baseline-anchored DiD vs AIPW | 2, 5 | Open |
+| H3 | prior_engagement_score timing is unknown | Correlation with each pre-period week (pre-period only); with vs without score run | 3, 7 | Open |
+| H4 | Heavy tails let a few heavy users drive the mean | Tail summary; winsorized and Poisson reruns | 1, 7 | Open |
+| H5 | Day-0 sessions partly precede the impression | Y_sens (days +1 to +7) rerun | 7 | Open |
+| H6 | Dormant users are mostly unexposed | Dormant counts by group; overlap plot | 1, 4 | Open |
+| H7 | A global February trend confounds the comparison | Calendar trend among unexposed users | 2 | Open |
+| H8 | Pre-history is truncated, or `signup_date` is unreliable | Pre-signup vs post-signup session levels | 1 | Open |
+| H9 | Targeting picked users with the smallest lift | AIPW ATT by engagement tier | 8 | Open |
+| H10 | Unexposed index dates are tied to their own spike | Spike start day by group | 2 | Open (preliminary: both spike at day -5) |
+| H11 | The spike window is days -5 to -1 | Daily pre-period curves | 2, 3 | Open (preliminary: supported) |
+| H12 | `exposure_date` is the first impression | Spike present in unexposed users; with vs without spike features | 0, 7 | Open |
+| H13 | Fewer controls than exposed users cause extreme weights | Effective sample size, maximum weight share | 4 | Open |
+| H14 | The effect varies by exposure week (dose) | AIPW ATT by exposure week | 8 | Open |
+
+---
+
+## 14. Change Log
+
+| Date | Section | Change | Reason |
+|---|---|---|---|
+| 2026-12-04 | All | Initial draft | |
+| 2026-12-08 | Header | Plan signed off, including all thresholds as drafted | Sign-off before any analysis |
+| 2026-12-08 | 2 (Principle 2) | Added the mechanical outcome lock (derived pre-period file, loader error, config flag) | Turns "design before outcome" into an enforced rule rather than a promise |
+| 2026-12-08 | 10 (Phase 4), 12 (Phase 6) | Added the ATC overlap step, ATC trimming rule, and ATC gate. The ATC is estimated only if its gate passes. | The ATC needs exposed look-alikes at the low end, where dormant users may be almost all unexposed (H6) |
