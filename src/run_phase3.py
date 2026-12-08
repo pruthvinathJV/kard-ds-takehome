@@ -15,6 +15,7 @@ import pandas as pd
 from scipy import stats
 
 from src import config, data, features, plots
+from src.guards import require, require_max_rel_day
 from src.run_phase1 import md_table, presignup_analysis
 from src.run_phase2 import daily_curves, gate_a, index_dates, spike_start
 
@@ -29,7 +30,7 @@ EXPECTED_DEPENDENT = {"spike5", "pre7", "pre28", "spike_diff"}
 # ---------------------------------------------------------------------------
 def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     users, exposure, pre = data.load_users(), data.load_exposure(), data.load_activity_pre()
-    assert pre["rel_day"].max() <= -1, "outcome lock: input contains day 0 or later"
+    require_max_rel_day(pre, config.PRE[1], "pre-period file")
     return users, exposure, pre
 
 
@@ -52,7 +53,7 @@ def rank_check(feat: pd.DataFrame) -> tuple[list[str], pd.DataFrame, list[str]]:
     X = features.model_matrix_for_rank(feat, cands)
     kept, dep = features.linear_dependencies(X, list(X.columns))
     full_rank = np.linalg.matrix_rank(np.column_stack([np.ones(len(X)), X[kept].to_numpy()])) == len(kept) + 1
-    assert full_rank, "kept propensity columns are not full rank"
+    require(full_rank, "kept propensity columns are not full rank")
     return kept, dep, dep["feature"].tolist() if len(dep) else []
 
 
@@ -136,7 +137,43 @@ def score_timing(pre: pd.DataFrame, users: pd.DataFrame, exposure: pd.DataFrame)
     summ = {"r_first_week": float(pooled[0]), "r_last_week": float(pooled[-1]), "diff_last_minus_first": diff,
             "diff_ci_lo": float(lo), "diff_ci_hi": float(hi), "monotone_increase": monotone,
             "rises_toward_day_m1": rises, "n_boot": config.N_BOOT}
+    summ.update(spike_vs_comparison(mat, df))
     return tbl, summ
+
+
+def partial_corr(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> float:
+    """Correlation of x and y after removing a linear fit on z from each."""
+    Z = np.column_stack([np.ones(len(z)), z])
+    rx = x - Z @ np.linalg.lstsq(Z, x, rcond=None)[0]
+    ry = y - Z @ np.linalg.lstsq(Z, y, rcond=None)[0]
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+def spike_vs_comparison(mat: pd.DataFrame, df: pd.DataFrame) -> dict:
+    """Where the last-week drop sits: score vs the spike days and vs a 5-day baseline window.
+
+    Spike window: config.SPIKE (days -5 to -1). Comparison window: the 5 days ending just
+    before the last week (days -12 to -8). Partial correlations remove the mean of the
+    remaining baseline days (the full baseline for the spike; the other 18 baseline days
+    for the comparison window).
+    """
+    n_spike = config.SPIKE[1] - config.SPIKE[0] + 1
+    comp_w = (config.PRE7[0] - n_spike, config.PRE7[0] - 1)
+    base_days = features.window_cols(config.BASELINE)
+    comp_days = features.window_cols(comp_w)
+    other_base = [d for d in base_days if d not in comp_days]
+    m = mat.loc[df["user_id"]]
+    score = df["prior_engagement_score"].to_numpy(dtype=float)
+    spike = m[features.window_cols(config.SPIKE)].mean(axis=1).to_numpy()
+    comp = m[comp_days].mean(axis=1).to_numpy()
+    base = m[base_days].mean(axis=1).to_numpy()
+    other = m[other_base].mean(axis=1).to_numpy()
+    return {"spike_window": list(config.SPIKE), "comparison_window": list(comp_w),
+            "r_spike_window": float(np.corrcoef(score, spike)[0, 1]),
+            "r_comparison_window": float(np.corrcoef(score, comp)[0, 1]),
+            "partial_r_spike_given_baseline": partial_corr(score, spike, base),
+            "partial_r_comparison_given_other_baseline": partial_corr(score, comp, other),
+            "n_other_baseline_days": len(other_base)}
 
 
 def figure_score_timing(tbl: pd.DataFrame, summ: dict) -> None:
@@ -151,6 +188,7 @@ def figure_score_timing(tbl: pd.DataFrame, summ: dict) -> None:
     ax.set_xticks(range(1, len(week_windows()) + 1), [f"days {w[0]} to {w[1]}" for w in week_windows()])
     ax.set_xlabel("Pre-period week (relative days)")
     ax.set_ylabel(f"Pearson r with prior_engagement_score ({100 * config.CI_LEVEL:.0f}% CI)")
+    ax.set_ylim(0, 1)
     verdict = "rises" if summ["rises_toward_day_m1"] else "does not rise"
     ax.set_title(f"Score-activity correlation {verdict} toward day -1 (r {summ['r_first_week']:.3f} to "
                  f"{summ['r_last_week']:.3f}; change {summ['diff_last_minus_first']:+.3f}, 95% CI "
@@ -213,8 +251,8 @@ sample) and tenure, which is excluded because Phase 1 declared signup_date unrel
 {config.SIGNUP_UNRELIABLE_RATIO:.2f}).
 
 Leakage enforcement: each activity feature is computed from the slice of the users x relative-day matrix restricted
-to its registered window (`features.window_cols` asserts the window end is <= -1), and the builder asserts the input's
-maximum relative day is <= -1. Largest registered window end: {max_window_end}. Sessions on day -1 is identical to
+to its registered window (`features.window_cols` raises ValueError if the window ends after day -1), and the builder raises if the input's
+maximum relative day exceeds -1. Largest registered window end: {max_window_end}. Sessions on day -1 is identical to
 `lag_m1` and is kept once under that name. `prior_engagement_score`, `country`, and `device_type` are provided
 covariates (no activity window); `index_week` comes from exposure_date, the index date itself, not from activity.
 
@@ -247,14 +285,23 @@ Pooled r goes from {tsumm['r_first_week']:.3f} (days {week_windows()[0][0]} to {
 {tsumm['diff_ci_lo']:+.3f} to {tsumm['diff_ci_hi']:+.3f}); week-to-week increase at every step: {"yes" if tsumm['monotone_increase'] else "no"}.
 **Result: the correlation {"rises" if rises else "does not rise"} toward day -1** (rule: positive change with a CI above zero).
 {"This is consistent with the score being computed near the index date." if rises else "This gives no sign that the score was computed near the index date."}
-Under Locked Decision 4 the score stays in the main model either way; the Phase 7 run without the score covers the
-risk.
+**Where the drop sits.** The fall is concentrated in the spike days. The correlation of the score with the mean of days
+{tsumm['spike_window'][0]} to {tsumm['spike_window'][1]} is {tsumm['r_spike_window']:.3f}, against {tsumm['r_comparison_window']:.3f} for the 5-day window of days
+{tsumm['comparison_window'][0]} to {tsumm['comparison_window'][1]}. Given the remaining baseline days, the partial correlation is
+{tsumm['partial_r_spike_given_baseline']:+.2f} for the spike window (given the baseline mean) against {tsumm['partial_r_comparison_given_other_baseline']:+.2f} for days
+{tsumm['comparison_window'][0]} to {tsumm['comparison_window'][1]} (given the other {tsumm['n_other_baseline_days']} baseline days). The score tracks long-run engagement more than the
+recent burst, which suggests a long-run score rather than one built at the index date from recent activity.
+
+**What this check cannot detect.** Pre-period data cannot reveal a score computed after day 0 from post-exposure
+activity. That residual risk is covered by the Phase 7 run without the score. Under Locked Decision 4 the score stays
+in the main model either way.
 
 ## 5. Notes for Phase 4
 
 - index_week: Phase 2 Gate A {"PASS" if ga_pass else "FAIL"}, so it is {"out of" if ga_pass else "in"} the propensity model (balance-checked; outcome model in Phase 6).
 - Continuous propensity features use natural cubic splines with {config.SPLINE_DF} df where the quantile knots are distinct;
-  the rule and the resulting spec are recorded in Phase 4.
+  a feature whose quantile knots tie enters linearly (plan Change Log, 2026-12-08, Section 9 clarification; here
+  active_days_7 and days_since_active). The resulting spec is recorded in Phase 4.
 """
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(text)
@@ -274,14 +321,14 @@ def main() -> None:
 
     windows = [f.window for f in features.registry() if f.window is not None]
     max_window_end = max(w[1] for w in windows)
-    assert max_window_end <= -1
+    require(max_window_end <= config.PRE[1], f"a registered window ends at day {max_window_end}")
     reasons_ok = bool(dic["reason"].str.strip().str.len().gt(0).all())
     gate = pd.DataFrame([
         {"criterion": "Every feature has a documented reason", "value": f"{int(dic['reason'].str.len().gt(0).sum())} of {len(dic)}",
          "result": "PASS" if reasons_ok else "FAIL"},
-        {"criterion": "Largest registered window end (assert <= -1)", "value": str(max_window_end),
+        {"criterion": "Largest registered window end (checked <= -1, ValueError)", "value": str(max_window_end),
          "result": "PASS" if max_window_end <= -1 else "FAIL"},
-        {"criterion": "Input maximum relative day (assert <= -1)", "value": str(int(pre["rel_day"].max())),
+        {"criterion": "Input maximum relative day (checked <= -1, ValueError)", "value": str(int(pre["rel_day"].max())),
          "result": "PASS" if pre["rel_day"].max() <= -1 else "FAIL"},
         {"criterion": "Exact linear dependencies detected and documented", "value": ", ".join(dependent),
          "result": "PASS" if set(dependent) == EXPECTED_DEPENDENT else "FAIL"},

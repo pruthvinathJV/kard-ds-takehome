@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from src import config, data, diagnostics, plots
+from src.guards import require_max_rel_day
 
 OUT = config.OUTPUTS / "phase1"
 REPORT = config.REPORTS / "phase1_gate.md"
@@ -63,7 +64,7 @@ def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     users = data.load_users()
     exposure = data.load_exposure()
     pre = data.load_activity_pre()
-    assert pre["rel_day"].max() <= -1, "outcome lock: pre-period file must end at day -1"
+    require_max_rel_day(pre, config.PRE[1], "pre-period file")
     return users, exposure, pre
 
 
@@ -171,7 +172,7 @@ def check_pre_file(pre: pd.DataFrame, exposure: pd.DataFrame) -> list[dict]:
 # ---------------------------------------------------------------------------
 def user_pre28(pre: pd.DataFrame, exposure: pd.DataFrame) -> pd.DataFrame:
     """One row per user: exposed flag and pre28 (sum of sessions, days -28 to -1)."""
-    assert pre["rel_day"].max() <= -1
+    require_max_rel_day(pre, config.PRE[1], "pre-period file")
     tot = pre.groupby("user_id", as_index=False)["sessions"].sum().rename(columns={"sessions": "pre28"})
     return exposure[["user_id", "exposed"]].merge(tot, on="user_id", validate="one_to_one")
 

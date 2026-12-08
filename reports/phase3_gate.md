@@ -9,8 +9,8 @@ Code: `src/features.py` (registry and builder), `src/run_phase3.py`.
 | Criterion | Value | Result |
 |---|---|---|
 | Every feature has a documented reason | 24 of 24 | PASS |
-| Largest registered window end (assert <= -1) | -1 | PASS |
-| Input maximum relative day (assert <= -1) | -1 | PASS |
+| Largest registered window end (checked <= -1, ValueError) | -1 | PASS |
+| Input maximum relative day (checked <= -1, ValueError) | -1 | PASS |
 | Exact linear dependencies detected and documented | spike5, pre7, pre28, spike_diff | PASS |
 | Propensity columns full rank after removal | 21 columns + intercept | PASS |
 | Tenure excluded (signup_date unreliable) | no tenure feature in registry | PASS |
@@ -33,8 +33,8 @@ sample) and tenure, which is excluded because Phase 1 declared signup_date unrel
 0.50).
 
 Leakage enforcement: each activity feature is computed from the slice of the users x relative-day matrix restricted
-to its registered window (`features.window_cols` asserts the window end is <= -1), and the builder asserts the input's
-maximum relative day is <= -1. Largest registered window end: -1. Sessions on day -1 is identical to
+to its registered window (`features.window_cols` raises ValueError if the window ends after day -1), and the builder raises if the input's
+maximum relative day exceeds -1. Largest registered window end: -1. Sessions on day -1 is identical to
 `lag_m1` and is kept once under that name. `prior_engagement_score`, `country`, and `device_type` are provided
 covariates (no activity window); `index_week` comes from exposure_date, the index date itself, not from activity.
 
@@ -52,7 +52,7 @@ covariates (no activity window); `index_week` comes from exposure_date, the inde
 | baseline | level | -28 | -6 | yes | yes | Normal engagement level before the spike; the main confounder. |  |
 | active_days_7 | consistency | -7 | -1 | yes | yes | Days with any session in the last week; separates steady from bursty recent use. |  |
 | active_days_28 | consistency | -28 | -1 | yes | yes | Days with any session in four weeks; steady vs bursty users with the same total. |  |
-| days_since_active | recency | -28 | -1 | yes | yes | Very recent activity drives targeting and near-term use; capped at 28. |  |
+| days_since_active | recency | -28 | -1 | yes | yes | Very recent activity drives targeting and near-term use; capped at 28. | Convention: last active on the day before the index day = 1; never active = cap. |
 | sd_daily | consistency | -28 | -1 | yes | yes | Volatility of daily sessions; bursty users regress differently. |  |
 | max_daily_sessions | consistency | -28 | -1 | yes | yes | Peak day; captures extreme bursts not visible in totals. Held-out balance check in Phase 4. |  |
 | trend_slope | trend | -28 | -6 | yes | yes | Rising or fading users, measured before the spike so trend and spike do not overlap. |  |
@@ -110,11 +110,20 @@ Pooled r goes from 0.857 (days -28 to -22) to 0.825
 -0.040 to -0.024); week-to-week increase at every step: no.
 **Result: the correlation does not rise toward day -1** (rule: positive change with a CI above zero).
 This gives no sign that the score was computed near the index date.
-Under Locked Decision 4 the score stays in the main model either way; the Phase 7 run without the score covers the
-risk.
+**Where the drop sits.** The fall is concentrated in the spike days. The correlation of the score with the mean of days
+-5 to -1 is 0.775, against 0.831 for the 5-day window of days
+-12 to -8. Given the remaining baseline days, the partial correlation is
++0.21 for the spike window (given the baseline mean) against +0.33 for days
+-12 to -8 (given the other 18 baseline days). The score tracks long-run engagement more than the
+recent burst, which suggests a long-run score rather than one built at the index date from recent activity.
+
+**What this check cannot detect.** Pre-period data cannot reveal a score computed after day 0 from post-exposure
+activity. That residual risk is covered by the Phase 7 run without the score. Under Locked Decision 4 the score stays
+in the main model either way.
 
 ## 5. Notes for Phase 4
 
 - index_week: Phase 2 Gate A PASS, so it is out of the propensity model (balance-checked; outcome model in Phase 6).
 - Continuous propensity features use natural cubic splines with 4 df where the quantile knots are distinct;
-  the rule and the resulting spec are recorded in Phase 4.
+  a feature whose quantile knots tie enters linearly (plan Change Log, 2026-12-08, Section 9 clarification; here
+  active_days_7 and days_since_active). The resulting spec is recorded in Phase 4.

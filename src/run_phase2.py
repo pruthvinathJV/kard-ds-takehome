@@ -15,6 +15,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 
 from src import config, data, diagnostics, features, plots
+from src.guards import require_max_rel_day
 from src.run_phase1 import dormant_counts, md_table, pct, presignup_analysis, user_pre28
 
 OUT = config.OUTPUTS / "phase2"
@@ -34,7 +35,7 @@ NUMERIC = [c for c in features.balance_numeric() if FAMILY[c] != "calendar"]
 def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Users, exposure, and pre-period activity through the data layer (outcome lock respected)."""
     users, exposure, pre = data.load_users(), data.load_exposure(), data.load_activity_pre()
-    assert pre["rel_day"].max() <= -1, "outcome lock: pre-period file must end at day -1"
+    require_max_rel_day(pre, config.PRE[1], "pre-period file")
     return users, exposure, pre
 
 
@@ -156,7 +157,7 @@ def calendar_trend(pre: pd.DataFrame, exposure: pd.DataFrame) -> tuple[pd.DataFr
     """
     u = pre.merge(exposure[["user_id", "exposed"]], on="user_id", validate="many_to_one")
     u = u[u["exposed"] == 0].copy()
-    assert u["rel_day"].max() <= -1
+    require_max_rel_day(u, config.PRE[1], "calendar-trend rows")
     t0 = u["date"].min()
     u["cal_day"] = (u["date"] - t0).dt.days
     u["date_key"] = u["date"].dt.strftime("%Y-%m-%d")

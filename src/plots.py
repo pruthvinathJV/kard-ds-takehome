@@ -391,12 +391,12 @@ def overlap_hist(panels: list[dict], title: str, path: Path) -> None:
                     color=COLORS[g], label=f"{LABELS[g]} (n = {len(v):,})")
         for x, label in p.get("vlines", []):
             ax.axvline(x, color=MUTED, linestyle="--", linewidth=1)
-            ax.text(x, ax.get_ylim()[1] * 0.97, label, rotation=90, ha="right", va="top", fontsize=8.5,
+            ax.text(x, ax.get_ylim()[1] * 0.5, label, rotation=90, ha="right", va="center", fontsize=8.5,
                     color="#555555")
         ax.set_xlabel("Propensity score e(x)")
         ax.set_ylabel("Share of group")
         ax.set_title(p["subtitle"], fontsize=10, fontweight="normal")
-        ax.legend(loc="upper center")
+        ax.legend(loc=p.get("legend_loc", "upper left"))
     fig.suptitle(title, x=0.01, ha="left", fontsize=11.5, fontweight="bold")
     fig.tight_layout()
     save(fig, path)
@@ -413,12 +413,47 @@ def multi_curves(series: list[dict], title: str, xlabel: str, ylabel: str, path:
                     ha="center", va="bottom", fontsize=9, color="#555555")
     for s in series:
         d = s["df"].sort_values("x")
-        if s.get("band", True):
+        band = s.get("band", "fill")
+        if band == "fill":
             ax.fill_between(d["x"], d["ci_lo"], d["ci_hi"], color=s["color"], alpha=0.16, linewidth=0)
+        elif band == "outline":   # CI as thin dashed bounds, so it stays visible over a filled band
+            for col in ("ci_lo", "ci_hi"):
+                ax.plot(d["x"], d[col], color=s["color"], linestyle=(0, (3, 2)), linewidth=0.9)
         ax.plot(d["x"], d["mean"], color=s["color"], linestyle=s.get("linestyle", "-"),
                 linewidth=s.get("linewidth", 2), label=s["label"])
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.set_title(title)
     ax.legend(loc="upper left")
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 placebo forest plot
+# ---------------------------------------------------------------------------
+def forest_plot(res: pd.DataFrame, threshold: float, title: str, subtitle: str, path: Path) -> None:
+    """Placebo estimates with intervals by method; two versions offset; +/- threshold band shaded.
+
+    res columns: method, version ('with score' / 'without score'), estimate, ci_lo, ci_hi.
+    """
+    methods = list(dict.fromkeys(res["method"]))[::-1]
+    y0 = {m: i for i, m in enumerate(methods)}
+    fig, ax = plt.subplots(figsize=(9, 0.62 * len(methods) + 1.9))
+    ax.axvspan(-threshold, threshold, color="#EDEDED", zorder=0)
+    ax.axvline(0, color="#BBBBBB", linewidth=1)
+    styles = {"with score": (0.14, INK, "o", INK, "With score (decides the gate)"),
+              "without score": (-0.14, MUTED, "s", "white", "Without score (diagnostic)")}
+    for version, (off, color, marker, face, label) in styles.items():
+        d = res[res["version"] == version]
+        ys = [y0[m] + off for m in d["method"]]
+        ax.hlines(ys, d["ci_lo"], d["ci_hi"], color=color, linewidth=1.6)
+        ax.scatter(d["estimate"], ys, marker=marker, s=46, facecolor=face, edgecolor=color, linewidth=1.5,
+                   zorder=3, label=label)
+    ax.set_yticks(range(len(methods)), methods)
+    ax.set_xlabel("Placebo estimate (sessions, days -14 to -8); true effect is zero")
+    fig.suptitle(title, x=0.01, ha="left", fontsize=11.5, fontweight="bold")
+    ax.set_title(subtitle, fontsize=8.8, fontweight="normal", color="#555555")
+    ax.grid(axis="y", visible=False)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=2, fontsize=9)
+    fig.tight_layout()
     save(fig, path)

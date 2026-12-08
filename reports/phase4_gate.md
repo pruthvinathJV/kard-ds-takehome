@@ -44,7 +44,8 @@ No threshold was changed.
 - Features (18): lag_m7, lag_m6, lag_m5, lag_m4, lag_m3, lag_m2, lag_m1, baseline, active_days_7, active_days_28, days_since_active, sd_daily, max_daily_sessions, trend_slope, spike_ratio, prior_engagement_score, country, device_type.
 - Natural cubic splines (4 df, patsy `cr`, centered, 3 interior knots at equally spaced quantiles) for:
   lag_m7, lag_m6, lag_m5, lag_m4, lag_m3, lag_m2, lag_m1, baseline, active_days_28, sd_daily, max_daily_sessions, trend_slope, spike_ratio, prior_engagement_score.
-- Linear terms (quantile knots tied, so a spline is not estimable): active_days_7, days_since_active.
+- Linear terms, because their quantile knots tie (plan Change Log, 2026-12-08, Section 9 clarification):
+  active_days_7, days_since_active.
 - Categoricals one-hot with the first level as reference.
 - Excluded for exact linear dependence (Phase 3, kept in balance checks): pre28, pre7, spike5, spike_diff.
 - index_week: Phase 2 Gate A PASS, so index_week is left out of the
@@ -55,18 +56,32 @@ No threshold was changed.
 
 **Consistency with the Phase 2 targeting rule.**
 
-- Family level (the comparison that matches the rule): slope of each family's summed fitted contribution to logit e(x)
-  on its summary measure. 4 of 4 are positive, as the targeting rule predicts.
+- Family level, using the registry families exactly as in the Phase 3 feature dictionary (no regrouping; each family
+  counted once): slope of the family's summed fitted contribution to logit e(x) on its summary measure (the family's
+  balance feature with the largest unadjusted abs(SMD)); the expected sign is that SMD's sign. 5 of 6 families
+  match. Two sub-components are disclosed below and not counted.
 
-| family | features | summary_measure | slope_logit_per_unit | correlation | direction_matches_targeting_rule |
-|---|---|---|---|---|---|
-| level, consistency, trend | baseline, active_days_28, sd_daily, max_daily_sessions, trend_slope | pre28 | +0.0013 | 0.265 | yes |
-| spike and recency | lag_m7, lag_m6, lag_m5, lag_m4, lag_m3, lag_m2, lag_m1, days_since_active, spike_ratio, active_days_7 | spike5 | +0.0227 | 0.683 | yes |
-| spike and recency | lag_m7, lag_m6, lag_m5, lag_m4, lag_m3, lag_m2, lag_m1, days_since_active, spike_ratio, active_days_7 | spike_ratio | +0.6746 | 0.678 | yes |
-| given score | prior_engagement_score | prior_engagement_score | +0.0334 | 0.975 | yes |
+| row | counted | model_terms | summary_measure | expected_sign | slope_logit_per_unit | correlation | matches_expected_sign |
+|---|---|---|---|---|---|---|---|
+| family: spike | yes | lag_m7, lag_m6, lag_m5, lag_m4, lag_m3, lag_m2, lag_m1, spike_ratio | spike5 | + | +0.0015 | +0.034 | yes |
+| family: level | yes | baseline | pre28 | + | +0.0030 | +0.918 | yes |
+| family: consistency | yes | active_days_7, active_days_28, sd_daily, max_daily_sessions | max_daily_sessions | + | +0.0404 | +0.265 | yes |
+| family: recency | yes | days_since_active | days_since_active | - | +0.0797 | +1.000 | no |
+| family: trend | yes | trend_slope | trend_slope | + | +0.9134 | +0.523 | yes |
+| family: given | yes | prior_engagement_score | prior_engagement_score | + | +0.0334 | +0.975 | yes |
+| sub-component: daily lags only | no (disclosed) | lag_m7, lag_m6, lag_m5, lag_m4, lag_m3, lag_m2, lag_m1 | spike5 | + | -0.0052 | -0.122 | no |
+| sub-component: spike_ratio only | no (disclosed) | spike_ratio | spike_ratio | + | +0.3199 | +0.989 | yes |
+
+  Reading: the daily lags alone have a negative slope on spike5 (-0.0052), and the spike family as a whole
+  carries an absolute-spike signal of +0.0015 per session of spike5 (correlation +0.034), close to zero;
+  the spike_ratio term alone is positive on spike_ratio (+0.3199). The lags are collinear with each other and with the
+  baseline and level terms, so their individual signs, and the sign of their sum given those terms, are not
+  interpretable. Families that do not match: family: recency (slope +0.0797 on days_since_active, expected sign -). days_since_active is near-discrete (88% of users at its minimum of 1) and collinear with active_days_7 and the last lags, so its conditional sign is not interpretable either. The model's conditional weight sits on level, consistency, the score, and the relative spike, which is
+  consistent with the Phase 2 reading (level dominates; spike_ratio SMD +0.23 is secondary). Balance, not coefficient
+  signs, is the real test of the design, and it passes (Section 1).
 
 - Term level: direction of each feature's partial effect (slope of its fitted spline contribution) vs the unadjusted
-  direction: 14 of 21 agree. Disagreements: lag_m7 (model -0.034, unadjusted SMD +0.434); lag_m6 (model -0.058, unadjusted SMD +0.409); lag_m5 (model -0.028, unadjusted SMD +0.473); lag_m4 (model -0.010, unadjusted SMD +0.504); lag_m2 (model -0.007, unadjusted SMD +0.500); days_since_active (model +0.080, unadjusted SMD -0.250); sd_daily (model -0.381, unadjusted SMD +0.671). Each is a conditional effect given highly correlated activity features (for example, one daily lag given baseline, the other lags, and spike_ratio), so a sign that differs from the marginal SMD does not contradict the rule; the family sums above carry the rule's direction.
+  direction: 14 of 21 agree. Disagreements: lag_m7 (model -0.034, unadjusted SMD +0.434); lag_m6 (model -0.058, unadjusted SMD +0.409); lag_m5 (model -0.028, unadjusted SMD +0.473); lag_m4 (model -0.010, unadjusted SMD +0.504); lag_m2 (model -0.007, unadjusted SMD +0.500); days_since_active (model +0.080, unadjusted SMD -0.250); sd_daily (model -0.381, unadjusted SMD +0.671). Each is a conditional effect given highly correlated activity features (for example, one daily lag given baseline, the other lags, and spike_ratio), so its sign is not interpretable on its own.
 - Categoricals: 5 of 5 level coefficients have the sign of the unadjusted log odds ratio
   (country=CA (vs AU) +0.086 vs +0.146; country=UK (vs AU) +0.106 vs +0.066; country=US (vs AU) +0.398 vs +0.465; device_type=Web (vs Android) -0.108 vs -0.261; device_type=iOS (vs Android) +0.422 vs +0.479).
   Files: `outputs/phase4/family_directions.csv`, `outputs/phase4/coefficient_directions.csv`.
@@ -128,7 +143,13 @@ Weight diagnostics (controls): Kish ESS 1082.7 of 2,175 (49.8%); largest single 
 
 **Held-out check.** Refitting without max_daily_sessions (AUC 0.720, 2 exposed trimmed) gives
 SMD -0.017 and variance ratio 0.915 for max_daily_sessions under the refit weights. The primary model
-keeps the feature.
+keeps the feature. **This check is weak by construction:** max_daily_sessions has R squared
+0.910 on a linear regression on the other model features, so its balance is largely implied by
+features the model already uses; it tests extrapolation only weakly. The plan names this variable, so it remains the
+gate item. Descriptive only, two less redundant features held out the same way: trend_slope (R squared
+0.240; held-out SMD +0.034, VR 1.110) and days_since_active (R squared
+0.358; held-out SMD +0.010, VR 1.039). File:
+`outputs/phase4/held_out_checks.csv`.
 
 **Active-day ceiling (descriptive).** The unadjusted variance ratios of the active-day counts were below 0.5
 (Phase 2) because more exposed users sit at the ceiling. The gate is applied to the raw variables as the plan says.
@@ -196,7 +217,7 @@ ATC gate: **PASS**. Love plot:
 ## 9. Files
 
 - Design for Phases 5 and 6: `data/derived/design_phase4.csv` (user_id, exposed, e, w_att, w_atc, trimmed_att, trimmed_atc).
-- `outputs/phase4/`: model_spec.json, coefficients.csv, coefficient_directions.csv, family_directions.csv, attempt_history.csv, balance_att.csv,
+- `outputs/phase4/`: model_spec.json, coefficients.csv, coefficient_directions.csv, family_directions.csv, held_out_checks.csv, attempt_history.csv, balance_att.csv,
   balance_atc.csv, balance_unadjusted.csv, weight_diagnostics.csv, weighted_curves.csv, ceiling_shares.csv,
   overlap.png, love_plot_att.png, love_plot_atc.png, weighted_curves.png.
 

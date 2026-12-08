@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from src import config, data, diagnostics, features, plots, propensity
+from src.guards import require, require_max_rel_day
 from src.run_phase1 import md_table, pct
 from src.run_phase3 import gate_a_passed, rank_check
 
@@ -30,7 +31,7 @@ SPEC_JSON = OUT / "model_spec.json"
 # ---------------------------------------------------------------------------
 def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     users, exposure, pre = data.load_users(), data.load_exposure(), data.load_activity_pre()
-    assert pre["rel_day"].max() <= -1, "outcome lock: input contains day 0 or later"
+    require_max_rel_day(pre, config.PRE[1], "pre-period file")
     return users, exposure, pre
 
 
@@ -137,34 +138,58 @@ def coefficient_directions(fit: dict, feat: pd.DataFrame, unadj: pd.DataFrame, s
     return out
 
 
-def family_directions(fit: dict, feat: pd.DataFrame, spec: dict) -> pd.DataFrame:
-    """Family-level check: slope of a family's summed fitted contribution on its summary measure.
-
-    Individual terms are conditional on correlated neighbors, so the family sum is the
-    comparison that matches the targeting rule (higher level, larger spike -> higher e).
-    """
-    fam = {f.name: f.family for f in features.registry()}
+def _contrib_slope(fit: dict, feat: pd.DataFrame, names: list[str], ref: str) -> tuple[float, float]:
+    """Slope and correlation of the summed fitted contribution of `names` to logit e(x) on feature `ref`."""
     X, term_map, params = fit["X"], fit["term_map"], fit["result"].params
-    groups = [
-        ("level, consistency, trend", ("level", "consistency", "trend"), "pre28", ("active_days_7",)),
-        ("spike and recency", ("spike", "recency"), "spike5", ()),
-        ("spike and recency", ("spike", "recency"), "spike_ratio", ()),
-        ("given score", ("given",), "prior_engagement_score", ()),
-    ]
+    cols = sum((term_map[c] for c in names), [])
+    contrib = X[cols].to_numpy() @ params[cols].to_numpy()
+    x = feat[ref].to_numpy(dtype=float)
+    return float(np.cov(contrib, x)[0, 1] / np.var(x, ddof=1)), float(np.corrcoef(contrib, x)[0, 1])
+
+
+def family_directions(fit: dict, feat: pd.DataFrame, spec: dict, unadj: pd.DataFrame) -> pd.DataFrame:
+    """Family-level direction check with the registry families exactly as in the feature dictionary.
+
+    One counted row per family that has numeric model terms. Summary measure: the family's
+    balance feature with the largest unadjusted |SMD|; expected sign: the sign of that SMD.
+    Two sub-components are disclosed and not counted: the daily lags alone (on spike5) and
+    the spike_ratio term alone (on spike_ratio).
+    """
+    reg = features.registry()
+    fam_of = {f.name: f.family for f in reg}
+    smd = unadj.set_index("variable")["smd"]
+    families = list(dict.fromkeys(fam_of[c] for c in spec["numeric"]))
     rows = []
-    for label, fams, ref, move in groups:
-        names = [c for c in spec["numeric"] if (fam.get(c) in fams and c not in move)]
-        if label == "spike and recency":
-            names += [c for c in spec["numeric"] if c == "active_days_7"]
-        cols = sum((term_map[c] for c in names), [])
-        contrib = X[cols].to_numpy() @ params[cols].to_numpy()
-        x = feat[ref].to_numpy(dtype=float)
-        rows.append({"family": label, "features": ", ".join(names), "summary_measure": ref,
-                     "slope_logit_per_unit": float(np.cov(contrib, x)[0, 1] / np.var(x, ddof=1)),
-                     "correlation": float(np.corrcoef(contrib, x)[0, 1])})
+    for family in families:
+        names = [c for c in spec["numeric"] if fam_of[c] == family]
+        members = [f.name for f in reg if f.family == family and f.in_balance and f.name in smd.index]
+        ref = max(members, key=lambda c: abs(smd[c]))
+        slope, corr = _contrib_slope(fit, feat, names, ref)
+        rows.append({"row": f"family: {family}", "counted": "yes", "model_terms": ", ".join(names),
+                     "summary_measure": ref, "expected_sign": int(np.sign(smd[ref])),
+                     "slope_logit_per_unit": slope, "correlation": corr})
+    lags = [c for c in spec["numeric"] if c.startswith("lag_m")]
+    for label, names, ref in [("sub-component: daily lags only", lags, "spike5"),
+                              ("sub-component: spike_ratio only", ["spike_ratio"], "spike_ratio")]:
+        if all(c in spec["numeric"] for c in names) and names:
+            slope, corr = _contrib_slope(fit, feat, names, ref)
+            rows.append({"row": label, "counted": "no (disclosed)", "model_terms": ", ".join(names),
+                         "summary_measure": ref, "expected_sign": int(np.sign(smd[ref])),
+                         "slope_logit_per_unit": slope, "correlation": corr})
     out = pd.DataFrame(rows)
-    out["direction_matches_targeting_rule"] = out["slope_logit_per_unit"] > 0
+    out["matches_expected_sign"] = np.sign(out["slope_logit_per_unit"]) == out["expected_sign"]
     return out
+
+
+def r2_on_other_features(feat: pd.DataFrame, target: str, spec: dict) -> float:
+    """R squared of a linear regression of `target` on the other model features (one-hot categoricals)."""
+    num = [c for c in spec["numeric"] if c != target]
+    X = pd.concat([feat[num].astype(float),
+                   pd.get_dummies(feat[spec["categorical"]], drop_first=True, dtype=float)], axis=1).to_numpy()
+    X = np.column_stack([np.ones(len(X)), X])
+    y = feat[target].to_numpy(dtype=float)
+    resid = y - X @ np.linalg.lstsq(X, y, rcond=None)[0]
+    return float(1 - resid.var() / y.var())
 
 
 def weighted_curves(pre: pd.DataFrame, feat: pd.DataFrame, keep: np.ndarray, w: np.ndarray) -> pd.DataFrame:
@@ -235,11 +260,18 @@ def write_report(ctx: dict) -> None:
     e = a["e"]
     dirs = ctx["dirs"]
     fam = ctx["fam_dirs"]
-    n_fam_ok = int(fam["direction_matches_targeting_rule"].sum()) if len(fam) else 0
+    counted = fam[fam["counted"] == "yes"] if len(fam) else fam
+    n_fam_ok = int(counted["matches_expected_sign"].sum()) if len(fam) else 0
     fam_tbl = fam.assign(slope_logit_per_unit=fam["slope_logit_per_unit"].map("{:+.4f}".format),
-                         correlation=fam["correlation"].map("{:.3f}".format),
-                         direction_matches_targeting_rule=fam["direction_matches_targeting_rule"].map(
-                             {True: "yes", False: "no"})) if len(fam) else fam
+                         correlation=fam["correlation"].map("{:+.3f}".format),
+                         expected_sign=fam["expected_sign"].map({1: "+", -1: "-", 0: "0"}),
+                         matches_expected_sign=fam["matches_expected_sign"].map({True: "yes", False: "no"})
+                         ) if len(fam) else fam
+    famd = fam.set_index("row") if len(fam) else fam
+    lag_row = famd.loc["sub-component: daily lags only"] if len(fam) else None
+    spk_row = famd.loc["family: spike"] if len(fam) else None
+    ratio_row = famd.loc["sub-component: spike_ratio only"] if len(fam) else None
+    he = ctx["held_extra"].set_index("feature")
     n_agree = int(dirs["agree"].sum())
     cat_rows = dirs[dirs["unadjusted_measure"] == "log odds ratio"] if len(dirs) else dirs
     disagree = dirs[~dirs["agree"]]
@@ -305,7 +337,8 @@ No threshold was changed.
 - Features ({len(spec['numeric']) + len(spec['categorical'])}): {", ".join(spec['numeric'] + spec['categorical'])}.
 - Natural cubic splines ({config.SPLINE_DF} df, patsy `cr`, centered, {config.SPLINE_DF - 1} interior knots at equally spaced quantiles) for:
   {", ".join(spline_feats) if spline_feats else "none"}.
-- Linear terms (quantile knots tied, so a spline is not estimable): {", ".join(linear_feats) if linear_feats else "none"}.
+- Linear terms, because their quantile knots tie (plan Change Log, 2026-12-08, Section 9 clarification):
+  {", ".join(linear_feats) if linear_feats else "none"}.
 - Categoricals one-hot with the first level as reference.
 - Excluded for exact linear dependence (Phase 3, kept in balance checks): pre28, pre7, spike5, spike_diff.
 - index_week: Phase 2 Gate A {"PASS" if ctx['ga_pass'] else "FAIL"}, so index_week is {"left out of" if ctx['ga_pass'] else "included in"} the
@@ -316,13 +349,23 @@ No threshold was changed.
 
 **Consistency with the Phase 2 targeting rule.**
 
-- Family level (the comparison that matches the rule): slope of each family's summed fitted contribution to logit e(x)
-  on its summary measure. {n_fam_ok} of {len(fam)} are positive, as the targeting rule predicts.
+- Family level, using the registry families exactly as in the Phase 3 feature dictionary (no regrouping; each family
+  counted once): slope of the family's summed fitted contribution to logit e(x) on its summary measure (the family's
+  balance feature with the largest unadjusted abs(SMD)); the expected sign is that SMD's sign. {n_fam_ok} of {len(counted)} families
+  match. Two sub-components are disclosed below and not counted.
 
 {md_table(fam_tbl)}
 
+  Reading: the daily lags alone have a negative slope on spike5 ({lag_row['slope_logit_per_unit']:+.4f}), and the spike family as a whole
+  carries an absolute-spike signal of {spk_row['slope_logit_per_unit']:+.4f} per session of spike5 (correlation {spk_row['correlation']:+.3f}), close to zero;
+  the spike_ratio term alone is positive on spike_ratio ({ratio_row['slope_logit_per_unit']:+.4f}). The lags are collinear with each other and with the
+  baseline and level terms, so their individual signs, and the sign of their sum given those terms, are not
+  interpretable. {("Families that do not match: " + "; ".join(f"{r.row} (slope {r.slope_logit_per_unit:+.4f} on {r.summary_measure}, expected sign {'+' if r.expected_sign > 0 else '-'})" for r in counted[~counted['matches_expected_sign']].itertuples()) + f". days_since_active is near-discrete ({100 * ctx['dsa_share_min']:.0f}% of users at its minimum of 1) and collinear with active_days_7 and the last lags, so its conditional sign is not interpretable either. ") if (~counted['matches_expected_sign']).any() else ""}The model's conditional weight sits on level, consistency, the score, and the relative spike, which is
+  consistent with the Phase 2 reading (level dominates; spike_ratio SMD {unadj.set_index('variable').loc['spike_ratio', 'smd']:+.2f} is secondary). Balance, not coefficient
+  signs, is the real test of the design, and it passes (Section 1).
+
 - Term level: direction of each feature's partial effect (slope of its fitted spline contribution) vs the unadjusted
-  direction: {n_agree} of {len(dirs)} agree. {"Disagreements: " + "; ".join(f"{r.feature} (model {r.model_slope_logit_per_unit:+.3f}, unadjusted {r.unadjusted_measure} {r.unadjusted_value:+.3f})" for r in disagree.itertuples()) + ". Each is a conditional effect given highly correlated activity features (for example, one daily lag given baseline, the other lags, and spike_ratio), so a sign that differs from the marginal SMD does not contradict the rule; the family sums above carry the rule's direction." if len(disagree) else "All directions agree."}
+  direction: {n_agree} of {len(dirs)} agree. {"Disagreements: " + "; ".join(f"{r.feature} (model {r.model_slope_logit_per_unit:+.3f}, unadjusted {r.unadjusted_measure} {r.unadjusted_value:+.3f})" for r in disagree.itertuples()) + ". Each is a conditional effect given highly correlated activity features (for example, one daily lag given baseline, the other lags, and spike_ratio), so its sign is not interpretable on its own." if len(disagree) else "All directions agree."}
 - Categoricals: {int(cat_rows['agree'].sum())} of {len(cat_rows)} level coefficients have the sign of the unadjusted log odds ratio
   ({"; ".join(f"{r.feature} {r.model_slope_logit_per_unit:+.3f} vs {r.unadjusted_value:+.3f}" for r in cat_rows.itertuples())}).
   Files: `outputs/phase4/family_directions.csv`, `outputs/phase4/coefficient_directions.csv`.
@@ -351,7 +394,13 @@ Weight diagnostics (controls): Kish ESS {ma['ess']:.1f} of {ma['n_group']:,} ({1
 
 **Held-out check.** Refitting without {config.HELD_OUT_FEATURE} (AUC {a['held']['auc']:.3f}, {a['held']['n_trimmed']} exposed trimmed) gives
 SMD {a['held']['smd']:+.3f} and variance ratio {a['held']['variance_ratio']:.3f} for {config.HELD_OUT_FEATURE} under the refit weights. The primary model
-keeps the feature.
+keeps the feature. **This check is weak by construction:** {config.HELD_OUT_FEATURE} has R squared
+{he.loc[config.HELD_OUT_FEATURE, 'r2_on_other_model_features']:.3f} on a linear regression on the other model features, so its balance is largely implied by
+features the model already uses; it tests extrapolation only weakly. The plan names this variable, so it remains the
+gate item. Descriptive only, two less redundant features held out the same way: trend_slope (R squared
+{he.loc['trend_slope', 'r2_on_other_model_features']:.3f}; held-out SMD {he.loc['trend_slope', 'held_out_smd']:+.3f}, VR {he.loc['trend_slope', 'held_out_vr']:.3f}) and days_since_active (R squared
+{he.loc['days_since_active', 'r2_on_other_model_features']:.3f}; held-out SMD {he.loc['days_since_active', 'held_out_smd']:+.3f}, VR {he.loc['days_since_active', 'held_out_vr']:.3f}). File:
+`outputs/phase4/held_out_checks.csv`.
 
 **Active-day ceiling (descriptive).** The unadjusted variance ratios of the active-day counts were below {config.VR_MIN}
 (Phase 2) because more exposed users sit at the ceiling. The gate is applied to the raw variables as the plan says.
@@ -383,7 +432,7 @@ ATC gate: **{"PASS" if atc_pass else "FAIL"}**{"" if atc_pass else '; the ATC is
 ## 9. Files
 
 - Design for Phases 5 and 6: `data/derived/design_phase4.csv` (user_id, exposed, e, w_att, w_atc, trimmed_att, trimmed_atc).
-- `outputs/phase4/`: model_spec.json, coefficients.csv, coefficient_directions.csv, family_directions.csv, attempt_history.csv, balance_att.csv,
+- `outputs/phase4/`: model_spec.json, coefficients.csv, coefficient_directions.csv, family_directions.csv, held_out_checks.csv, attempt_history.csv, balance_att.csv,
   balance_atc.csv, balance_unadjusted.csv, weight_diagnostics.csv, weighted_curves.csv, ceiling_shares.csv,
   overlap.png, love_plot_att.png, love_plot_atc.png, weighted_curves.png.
 
@@ -425,7 +474,15 @@ def main() -> None:
     is_logit = final["spec"]["kind"] == "logit"
     dirs = coefficient_directions(final["fit"], feat, unadj, final["spec"]) if is_logit \
         else pd.DataFrame(columns=["feature", "agree"])
-    fam_dirs = family_directions(final["fit"], feat, final["spec"]) if is_logit else pd.DataFrame()
+    fam_dirs = family_directions(final["fit"], feat, final["spec"], unadj) if is_logit else pd.DataFrame()
+    held_extra = []
+    for c in [config.HELD_OUT_FEATURE, "trend_slope", "days_since_active"]:
+        h = propensity.held_out_smd(feat, final["spec"], c, float(psd[c])) if c != config.HELD_OUT_FEATURE \
+            else final["held"]
+        held_extra.append({"feature": c, "r2_on_other_model_features": r2_on_other_features(feat, c, final["spec"]),
+                           "held_out_smd": h["smd"], "held_out_vr": h["variance_ratio"],
+                           "role": "gate" if c == config.HELD_OUT_FEATURE else "descriptive"})
+    held_extra = pd.DataFrame(held_extra)
     curves = weighted_curves(pre, feat, final["keep_att"], final["w_att"])
     piv = curves.pivot(index="x", columns="series", values="mean")
     gap = (piv["Exposed"] - piv["Unexposed, ATT-weighted"])
@@ -442,7 +499,7 @@ def main() -> None:
                            "w_atc": final["w_atc"], "trimmed_att": (~final["keep_att"]).astype(int),
                            "trimmed_atc": (~final["keep_atc"]).astype(int)})
     check = propensity.refit_design(feat, final["spec"])
-    assert np.allclose(check["e"], design["e"]) and np.allclose(check["w_att"], design["w_att"]), "refit mismatch"
+    require(np.allclose(check["e"], design["e"]) and np.allclose(check["w_att"], design["w_att"]), "refit mismatch")
     config.DERIVED.mkdir(parents=True, exist_ok=True)
     design.to_csv(DESIGN_CSV, index=False)
     extra = {"auc": final["fit"]["auc"], "knots": final["fit"]["knots"], "ga_pass": ga_pass,
@@ -455,6 +512,7 @@ def main() -> None:
           .to_csv(OUT / "coefficients.csv", index=False)
     dirs.to_csv(OUT / "coefficient_directions.csv", index=False)
     fam_dirs.to_csv(OUT / "family_directions.csv", index=False)
+    held_extra.to_csv(OUT / "held_out_checks.csv", index=False)
     history.to_csv(OUT / "attempt_history.csv", index=False)
     unadj.to_csv(OUT / "balance_unadjusted.csv", index=False)
     final["bal_att"].to_csv(OUT / "balance_att.csv", index=False)
@@ -469,7 +527,8 @@ def main() -> None:
     plots.overlap_hist(
         [{"e": e, "t": t, "subtitle": f"All users (AUC {final['fit']['auc']:.3f})",
           "vlines": [(e[t == 0].max(), "ATT trim: max unexposed e"), (e[t == 1].min(), "ATC trim: min exposed e")]},
-         {"e": e[low], "t": t[low], "subtitle": f"Pooled bottom decile of pre28 (<= {cut:.0f})"}],
+         {"e": e[low], "t": t[low], "subtitle": f"Pooled bottom decile of pre28 (<= {cut:.0f})",
+          "legend_loc": "upper right"}],
         f"Propensity scores overlap: ATT trimming drops {tr_att} exposed ({100 * tr_att / (t == 1).sum():.2f}%), "
         f"ATC trimming drops {tr_atc} unexposed ({100 * tr_atc / (t == 0).sum():.2f}%)",
         OUT / "overlap.png")
@@ -482,8 +541,8 @@ def main() -> None:
                             f"ATC weights: max |SMD| {unadj['abs_smd'].max():.3f} -> {mc['max_abs_smd']:.3f}, "
                             f"worst variance ratio {mc['worst_vr']:.3f}",
                             OUT / "love_plot_atc.png", "ATC-weighted")
-    series_style = {"Exposed": (plots.COLORS[1], "-", True), "Unexposed, unweighted": (plots.COLORS[0], ":", False),
-                    "Unexposed, ATT-weighted": (plots.COLORS[0], "-", True)}
+    series_style = {"Exposed": (plots.COLORS[1], "-", "outline"), "Unexposed, unweighted": (plots.COLORS[0], ":", None),
+                    "Unexposed, ATT-weighted": (plots.COLORS[0], "-", "fill")}
     plots.multi_curves(
         [{"df": curves[curves["series"] == s], "label": s, "color": c, "linestyle": ls, "band": band}
          for s, (c, ls, band) in series_style.items()],
@@ -494,7 +553,8 @@ def main() -> None:
 
     ctx = {"final": final, "history": history, "unadj": unadj, "t": t, "dirs": dirs, "ceiling": ceiling,
            "curve_gap": float(gap.abs().max()), "curve_gap_day": int(gap.abs().idxmax()), "ga_pass": ga_pass,
-           "bottom_decile": bottom, "fam_dirs": fam_dirs}
+           "bottom_decile": bottom, "fam_dirs": fam_dirs, "held_extra": held_extra,
+           "dsa_share_min": float((feat["days_since_active"] == feat["days_since_active"].min()).mean())}
     write_report(ctx)
     print(f"Phase 4: ATT gate {'PASS' if ma['pass'] else 'FAIL'}, ATC gate {'PASS' if mc['pass'] else 'FAIL'}; "
           f"final spec: {final['spec']['name']}. No effect has been estimated.")
