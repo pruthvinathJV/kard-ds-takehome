@@ -54,15 +54,20 @@ Figure: `outputs/phase6_dryrun/reconciliation.png`.
 
 ## 5. Estimator agreement (Change Log, fixed before unlock)
 
-| comparison | difference | ci_95 | test | result |
-|---|---|---|---|---|
-| AIPW minus IPW, ATT weights | +0.249 | +0.048 to +0.668 | paired bootstrap of the difference (same replicates) | disagree |
-| AIPW minus Regression adjustment (ATT) | -0.303 | -0.538 to -0.094 | paired bootstrap of the difference (same replicates) | disagree |
-| AIPW minus Matching 1:1 on logit e, caliper (ATT) | -0.032 | -0.702 to +0.638 | z-test, sqrt(SE_AIPW^2 + SE_match^2); z = -0.09; lenient (ignores positive correlation) | agree |
+| comparison | difference | ci_95 | test | result | material |
+|---|---|---|---|---|---|
+| AIPW minus IPW, ATT weights | +0.249 | +0.048 to +0.668 | paired bootstrap of the difference (same replicates) | disagree | no |
+| AIPW minus Regression adjustment (ATT) | -0.303 | -0.538 to -0.094 | paired bootstrap of the difference (same replicates) | disagree | no |
+| AIPW minus Matching 1:1 on logit e, caliper (ATT) | -0.032 | -0.702 to +0.638 | z-test, sqrt(SE_AIPW^2 + SE_match^2); z = -0.09; lenient (ignores positive correlation) | agree | n/a (agree) |
 
-2 of 3 comparisons disagree. Rule: a comparison disagrees if its 95% interval excludes zero (bootstrap)
-or abs(z) > 1.96 (matching, lenient). Per plan Section 12, a disagreement is investigated (functional form, overlap,
-influential weights) and reported; the primary estimator is not switched.
+2 of 3 comparisons disagree statistically; 0 are material. Rule: a comparison disagrees if its 95% interval excludes
+zero (bootstrap) or abs(z) > 1.96 (matching, lenient). A disagreement is material only if abs(difference) >
+0.1 x SD of Y among included exposed users = 0.1 x 9.704 = **0.970** (Change Log, agreement-test
+materiality and investigation protocol); non-material disagreements are reported as such. A material disagreement
+triggers the three pre-set diagnostics (Section 5a). The primary estimator is not switched in any case.
+
+No disagreement is material, so the investigation diagnostics were not triggered.
+
 
 ## 6. Lifts
 

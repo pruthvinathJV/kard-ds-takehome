@@ -41,6 +41,10 @@ PHASE5_SUMMARY = config.OUTPUTS / "phase5" / "phase5_summary.json"
 Z = stats.norm.ppf(0.5 + config.CI_LEVEL / 2)
 REAL_MODE_LINE = "Primary estimator and all specifications were fixed before the outcome was accessed (see plan Change Log)."
 DRYRUN_LINE = "No real outcome (day 0 onward) has been accessed."
+# Agreement-test materiality and investigation protocol (plan Change Log, last entry, fixed before unlock)
+MATERIAL_SD = config.PLACEBO_MAX_ABS_SD   # material if abs(difference) > 0.1 x SD(Y, included exposed): placebo scale
+WEIGHT_CAP_PCT = 0.99                     # diagnostic (a): control weights capped at their 99th percentile
+N_PS_BINS = 5                             # diagnostic (b): propensity-score quintiles
 RECON_ORDER = ["naive", "reg_adj_att", "matching", "ipw_att", "aipw_att"]
 DID_ORDER = ["did_spike", "did_baseline"]
 LABELS = {"naive": "Naive difference", "reg_adj_att": "Regression adjustment (ATT)",
@@ -164,14 +168,102 @@ def estimate(inp: dict) -> dict:
                   "test": f"z-test, sqrt(SE_AIPW^2 + SE_match^2); z = {z:+.2f}; lenient (ignores positive correlation)",
                   "result": "disagree" if abs(z) > Z else "agree"})
 
+    material_thr = MATERIAL_SD * float(np.std(y[k1], ddof=1))
+    for row in agree:
+        row["material"] = materiality(row["difference"], row["result"] == "disagree", material_thr)
+
     lifts = {"att": aipw, "att_ci": ci("aipw_att"), "observed_mean": mean_obs,
              "observed_mean_ci": ci("mean_y_exposed_kept"), "cf_mean": cf, "cf_mean_ci": ci("cf_mean_att"),
              "rel_lift": aipw / cf, "rel_lift_ci": ci("rel_lift"), "n_included": n_kept,
              "incremental": aipw * n_kept,
              "incremental_ci": (ci("aipw_att")[0] * n_kept, ci("aipw_att")[1] * n_kept)}
     return {"r": r, "boot": boot, "runtime": runtime, "rows": rows, "agree": pd.DataFrame(agree), "lifts": lifts,
+            "material_thr": material_thr, "design": d, "cols": cols,
             "n_trimmed_att": int(((t == 1) & ~d["keep_att"]).sum()), "n_exposed": int((t == 1).sum()),
             "n_trimmed_atc": int(((t == 0) & ~d["keep_atc"]).sum()), "n_unexposed": int((t == 0).sum())}
+
+
+def materiality(difference: float, disagree: bool, threshold: float) -> str:
+    """Change Log rule (1): a significant disagreement is material only if abs(difference) > threshold."""
+    if not disagree:
+        return "n/a (agree)"
+    return "yes" if abs(difference) > threshold else "no"
+
+
+def investigation_diagnostics(feat: pd.DataFrame, t, y, spec: dict, cols: list[str], design: dict,
+                              cap_pct: float = WEIGHT_CAP_PCT, n_bins: int = N_PS_BINS,
+                              squared_terms: tuple[str, ...] = config.SQUARED_TERMS) -> dict:
+    """The three pre-set diagnostics of the Change Log investigation protocol (point estimates).
+
+    (a) IPW and AIPW with control ATT weights capped at their cap_pct quantile.
+    (b) AIPW, IPW, and regression adjustment within propensity-score bins (quantiles of e
+        among included exposed users; controls assigned to the same bins), with the
+        exposed-share (ATT) weighted average across bins.
+    (c) AIPW and regression adjustment with the outcome model refit including squared terms
+        of config.SQUARED_TERMS.
+    The primary estimator is not changed by any of these.
+    """
+    feat = feat.reset_index(drop=True)
+    t, y = np.asarray(t, dtype=int), np.asarray(y, dtype=float)
+    c = t == 0
+    k1 = design["keep_att"] & (t == 1)
+    base_ipw = estimators.ipw_att(feat, t, y, spec, design=design)
+    base_aipw = estimators.aipw_att(feat, t, y, spec, cols, design=design)
+    base_ra = estimators.reg_adj_att(feat, t, y, cols, keep=design["keep_att"])
+
+    # (a) capped control weights
+    w = design["w_att"]
+    cap = float(np.quantile(w[c], cap_pct))
+    w_cap = np.where(c, np.minimum(w, cap), w)
+    d_cap = dict(design, w_att=w_cap)
+    capped = pd.DataFrame([
+        {"estimator": "IPW", "uncapped": base_ipw, "capped": estimators.ipw_att(feat, t, y, spec, design=d_cap)},
+        {"estimator": "AIPW", "uncapped": base_aipw, "capped": estimators.aipw_att(feat, t, y, spec, cols, design=d_cap)},
+    ])
+    capped["change"] = capped["capped"] - capped["uncapped"]
+    capped["cap_value"] = cap
+    capped["n_controls_capped"] = int((c & (w > cap)).sum())
+
+    # (b) propensity-score bins
+    e = design["e"]
+    edges = np.quantile(e[k1], np.linspace(0, 1, n_bins + 1)[1:-1])
+    b = np.searchsorted(edges, e, side="right")
+    m0 = estimators.ols_fit_predict(estimators.outcome_matrix(feat, cols), y, c)
+    r0 = y - m0
+    rows = []
+    for q in range(n_bins):
+        ex, co = k1 & (b == q), c & (b == q)
+        wq = w[co]
+        has_c = co.sum() > 0 and wq.sum() > 0
+        rows.append({
+            "bin": q + 1, "e_range": f"{e[ex].min():.3f} to {e[ex].max():.3f}", "n_exposed": int(ex.sum()),
+            "n_controls": int(co.sum()), "control_ess": float(wq.sum() ** 2 / np.sum(wq**2)) if has_c else 0.0,
+            "aipw": float(r0[ex].mean() - np.sum(wq * r0[co]) / wq.sum()) if has_c else np.nan,
+            "ipw": float(y[ex].mean() - np.sum(wq * y[co]) / wq.sum()) if has_c else np.nan,
+            "reg_adj": float(r0[ex].mean()),
+        })
+    bins = pd.DataFrame(rows)
+    share = bins["n_exposed"] / bins["n_exposed"].sum()
+    avg = {"bin": "ATT-weighted average", "e_range": "", "n_exposed": int(bins["n_exposed"].sum()),
+           "n_controls": int(bins["n_controls"].sum()), "control_ess": np.nan,
+           **{k: float(np.nansum(share * bins[k])) for k in ("aipw", "ipw", "reg_adj")}}
+    bins = pd.concat([bins, pd.DataFrame([avg])], ignore_index=True)
+    bins["aipw_minus_ipw"] = bins["aipw"] - bins["ipw"]
+    bins["aipw_minus_reg_adj"] = bins["aipw"] - bins["reg_adj"]
+
+    # (c) outcome model with squared terms
+    sq = {f"{v}_sq": feat[v].astype(float) ** 2 for v in squared_terms}
+    feat2 = feat.assign(**sq)
+    cols2 = cols + list(sq)
+    squared = pd.DataFrame([
+        {"estimator": "AIPW", "linear_outcome_model": base_aipw,
+         "with_squared_terms": estimators.aipw_att(feat2, t, y, spec, cols2, design=design)},
+        {"estimator": "Regression adjustment", "linear_outcome_model": base_ra,
+         "with_squared_terms": estimators.reg_adj_att(feat2, t, y, cols2, keep=design["keep_att"])},
+    ])
+    squared["change"] = squared["with_squared_terms"] - squared["linear_outcome_model"]
+    squared["squared_terms"] = ", ".join(sq)
+    return {"capped": capped, "bins": bins, "squared": squared}
 
 
 def reconciliation(res: dict, inp: dict, placebo: pd.DataFrame | None) -> pd.DataFrame:
@@ -208,8 +300,43 @@ def reconciliation(res: dict, inp: dict, placebo: pd.DataFrame | None) -> pd.Dat
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
+def diagnostics_section(diag: dict | None, n_mat: int, forced: bool) -> str:
+    """Report text for the investigation diagnostics (Section 5a)."""
+    if diag is None:
+        return "\nNo disagreement is material, so the investigation diagnostics were not triggered.\n"
+    why = ("Run because the diagnostics were forced with `--force-diagnostics` (code-path check; no disagreement is "
+           "material)." if forced and n_mat == 0 else "Run because at least one disagreement is material.")
+    cap = diag["capped"].assign(**{k: diag["capped"][k].map("{:+.3f}".format) for k in ("uncapped", "capped", "change")},
+                                cap_value=diag["capped"]["cap_value"].map("{:.3f}".format))
+    bins = diag["bins"].copy()
+    for k in ("aipw", "ipw", "reg_adj", "aipw_minus_ipw", "aipw_minus_reg_adj"):
+        bins[k] = bins[k].map(lambda v: "n/a" if pd.isna(v) else f"{v:+.3f}")
+    bins["control_ess"] = bins["control_ess"].map(lambda v: "" if pd.isna(v) else f"{v:.1f}")
+    sq = diag["squared"].assign(**{k: diag["squared"][k].map("{:+.3f}".format)
+                                   for k in ("linear_outcome_model", "with_squared_terms", "change")})
+    return f"""
+### 5a. Investigation diagnostics (Change Log protocol)
+
+{why} The primary estimator does not change.
+
+(a) Control weights capped at their {100 * WEIGHT_CAP_PCT:.0f}th percentile:
+
+{md_table(cap)}
+
+(b) Estimates within propensity-score quintiles (quintiles of e among included exposed users; ATT-weighted average =
+exposed-share weighted):
+
+{md_table(bins)}
+
+(c) Outcome model refit with squared terms of config.SQUARED_TERMS:
+
+{md_table(sq)}
+"""
+
+
 def write_report(path: Path, out: Path, inp: dict, res: dict, gates: dict, recon: pd.DataFrame,
-                 repro: pd.DataFrame | None, known: pd.DataFrame | None) -> None:
+                 repro: pd.DataFrame | None, known: pd.DataFrame | None, diag: dict | None = None,
+                 forced: bool = False) -> None:
     rows, L, ag = res["rows"], res["lifts"], res["agree"]
     att, atc = rows["aipw_att"], rows["aipw_atc"]
     t_share = res["n_trimmed_att"] / res["n_exposed"]
@@ -227,8 +354,10 @@ def write_report(path: Path, out: Path, inp: dict, res: dict, gates: dict, recon
                            )[["block", "method", "estimate", "ci_95", "interval", "adjusts_for", "placebo_note"]]
     ag_tbl = ag.assign(difference=ag["difference"].map("{:+.3f}".format),
                        ci_95=ag.apply(lambda r: f"{r['ci_lo']:+.3f} to {r['ci_hi']:+.3f}", axis=1)
-                       )[["comparison", "difference", "ci_95", "test", "result"]]
+                       )[["comparison", "difference", "ci_95", "test", "result", "material"]]
     n_dis = int((ag["result"] == "disagree").sum())
+    n_mat = int((ag["material"] == "yes").sum())
+    diag_text = diagnostics_section(diag, n_mat, forced)
     unit = "sessions per included exposed user over the 7-day window"
     placebo_did = pd.read_csv(PHASE5_RESULTS)
     pd_w = placebo_did[placebo_did["version"] == "with score"].set_index("key")
@@ -285,9 +414,12 @@ Figure: `{(out / 'reconciliation.png').relative_to(config.ROOT)}`.
 
 {md_table(ag_tbl)}
 
-{n_dis} of {len(ag)} comparisons disagree. Rule: a comparison disagrees if its 95% interval excludes zero (bootstrap)
-or abs(z) > {Z:.2f} (matching, lenient). Per plan Section 12, a disagreement is investigated (functional form, overlap,
-influential weights) and reported; the primary estimator is not switched.
+{n_dis} of {len(ag)} comparisons disagree statistically; {n_mat} {"is" if n_mat == 1 else "are"} material. Rule: a comparison disagrees if its 95% interval excludes
+zero (bootstrap) or abs(z) > {Z:.2f} (matching, lenient). A disagreement is material only if abs(difference) >
+{MATERIAL_SD} x SD of Y among included exposed users = {MATERIAL_SD} x {res['material_thr'] / MATERIAL_SD:.3f} = **{res['material_thr']:.3f}** (Change Log, agreement-test
+materiality and investigation protocol); non-material disagreements are reported as such. A material disagreement
+triggers the three pre-set diagnostics (Section 5a). The primary estimator is not switched in any case.
+{diag_text}
 
 ## 6. Lifts
 
@@ -324,7 +456,7 @@ counterfactual mean should not change. Largest absolute recovered minus expected
 ## Files
 
 `{out.relative_to(config.ROOT)}/`: reconciliation.csv, agreement.csv, lifts.json, bootstrap.csv, matching.json,
-reconciliation.png, observed_vs_counterfactual.png, runtime_log.json (wall-clock, machine-dependent).
+{"diagnostic_capped.csv, diagnostic_bins.csv, diagnostic_squared.csv, " if diag is not None else ""}reconciliation.png, observed_vs_counterfactual.png, runtime_log.json (wall-clock, machine-dependent).
 
 Interpretation rules (plan Change Log, fixed before unlock): the with-score AIPW ATT is the primary result; the
 without-score ATT (Phase 7) is an upper reference; the DiD estimates are supporting context with the pre-trend caveat;
@@ -339,12 +471,11 @@ the primary interval, not only gate results, is what gets cited.
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def paths_for(mode: str, tau: float) -> tuple[Path, Path]:
+def paths_for(mode: str, tau: float, forced: bool = False) -> tuple[Path, Path]:
     if mode == "real":
         return config.OUTPUTS / "phase6", config.REPORTS / "phase6_report.md"
-    if tau:
-        return config.OUTPUTS / "phase6_dryrun_known_effect", config.REPORTS / "phase6_dryrun_known_effect.md"
-    return config.OUTPUTS / "phase6_dryrun", config.REPORTS / "phase6_dryrun.md"
+    name = "phase6_dryrun" + ("_known_effect" if tau else "") + ("_forced_diagnostics" if forced else "")
+    return config.OUTPUTS / name, config.REPORTS / f"{name}.md"
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -352,9 +483,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--mode", choices=["real", "dryrun"], required=True)
     ap.add_argument("--known-effect", type=float, default=0.0,
                     help="dry run only: add this constant to exposed users' placebo outcome")
+    ap.add_argument("--force-diagnostics", action="store_true",
+                    help="dry run only: run the investigation diagnostics even if no disagreement is material")
     args = ap.parse_args(argv)
     if args.mode == "real" and args.known_effect:
         ap.error("--known-effect is allowed only with --mode dryrun")
+    if args.mode == "real" and args.force_diagnostics:
+        ap.error("--force-diagnostics is allowed only with --mode dryrun")
     return args
 
 
@@ -363,7 +498,7 @@ def main(argv=None) -> None:
     start = time.perf_counter()
     inp = load_real_inputs() if args.mode == "real" else load_dryrun_inputs(args.known_effect)
     plots.apply_style()
-    out, report = paths_for(args.mode, args.known_effect)
+    out, report = paths_for(args.mode, args.known_effect, args.force_diagnostics)
     out.mkdir(parents=True, exist_ok=True)
 
     gates = gate_status(inp["feat_real"], inp["spec"])
@@ -401,6 +536,13 @@ def main(argv=None) -> None:
         known["recovered_minus_expected"] = known["recovered"] - known["expected"]
         known.to_csv(out / "known_effect_recovery.csv", index=False)
 
+    diag = None
+    if (res["agree"]["material"] == "yes").any() or args.force_diagnostics:
+        diag = investigation_diagnostics(inp["feat"], inp["feat"]["exposed"].to_numpy(int), inp["y"], inp["spec"],
+                                         res["cols"], res["design"])
+        for name, tbl in diag.items():
+            tbl.to_csv(out / f"diagnostic_{name}.csv", index=False)
+
     # outputs
     recon.to_csv(out / "reconciliation.csv", index=False)
     res["agree"].to_csv(out / "agreement.csv", index=False)
@@ -420,7 +562,7 @@ def main(argv=None) -> None:
         f"Included exposed users: observed {L['observed_mean']:.2f} vs counterfactual {L['cf_mean']:.2f} sessions "
         f"(ATT {L['att']:+.3f}, relative lift {100 * L['rel_lift']:+.1f}%)",
         f"Mean sessions per user, {inp['outcome_label'].replace('placebo outcome, ', '')}", out / "observed_vs_counterfactual.png")
-    write_report(report, out, inp, res, gates, recon, repro, known)
+    write_report(report, out, inp, res, gates, recon, repro, known, diag, args.force_diagnostics)
     total = time.perf_counter() - start
     (out / "runtime_log.json").write_text(json.dumps(
         {"note": "wall-clock seconds; varies by machine and load; excluded from reproducibility checks",
