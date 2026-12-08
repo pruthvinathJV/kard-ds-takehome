@@ -393,6 +393,7 @@ These do not drive any decision below. All method choices are made by outcome-bl
 | 2026-12-08 | 12, 7 (Phases 6 and 7) | Correction to interpretation rule (2) of the previous entry. If the score were computed after day 0, the direction of the resulting bias is not guaranteed. If the score rises with post-exposure activity, adjusting for it biases the estimate toward zero, but a collider path could bias it either way. The without-score run is therefore reported as an alternative estimate, not as a guaranteed upper bound. | Internal pre-unlock review: the earlier wording was too strong |
 | 2026-12-08 | 12 (Phase 6) | Correction: on the ATT-trimmed population, the placebo DiD values cited in the agreement entry are +0.353 (spike-anchored) and +0.471 (baseline-anchored). The +0.35 and +0.48 cited earlier were full-sample values. | Consistency with the DiD population entry |
 | 2026-12-08 | 2 (Principle 2) | load_activity_full() now also checks that the raw file's days -28 to -1 match the derived pre-period file exactly, and raises an error otherwise. | Guarantees that the analyzed outcome comes from the same data the design was built on |
+| 2026-12-08 | 2 (Principle 2) | OUTCOME UNLOCKED at 15:23 PST. config.OUTCOME_UNLOCKED set to True after the Phase 5 gate, the Phase 6 dry run and the pre-unlock review were approved, and the project owner approved the unlock. Phase 6 real mode runs once, using the script as reviewed. No analysis choice changes after this point without a dated entry here. | Planned unlock (plan Section 2, Principle 2) |
 
 ---
 

@@ -29,7 +29,7 @@ SEED = 20261208
 # Stays False through Phase 5. Switched to True only after the Phase 5 gate is
 # approved, with a dated Change Log entry in the plan.
 # ---------------------------------------------------------------------------
-OUTCOME_UNLOCKED = False
+OUTCOME_UNLOCKED = True  # unlocked 2026-12-08 15:23 PST after Phase 5 gate and pre-unlock review approval (plan Change Log)
 
 # ---------------------------------------------------------------------------
 # Campaign calendar (plan Section 6)
