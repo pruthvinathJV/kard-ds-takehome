@@ -28,7 +28,7 @@ python3.14 -m venv .venv && .venv/bin/pip install -r requirements.txt
 for p in 1 2 3 4 5; do .venv/bin/python -m src.run_phase$p; done
 .venv/bin/python -m src.run_phase6 --mode real
 .venv/bin/python -m src.run_phase7 && .venv/bin/python -m src.run_phase8
-.venv/bin/python -m src.plots_memo && .venv/bin/python -m src.posthoc_disclosures
+.venv/bin/python -m src.plots_memo && .venv/bin/python -m src.posthoc_disclosures && .venv/bin/python -m src.plots_report
 for t in src/test_*.py; do .venv/bin/python $t; done
 ```
 
