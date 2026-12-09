@@ -117,7 +117,7 @@ Design before outcome was enforced in code: `data.load_activity_full()` raised a
 was False, and Phases 1 to 5 read only days -28 to -1. The flag in `src/config.py` is now **True**: it was switched
 after the Phase 5 gate, the Phase 6 dry run, and the pre-unlock review were approved (dated entry in the plan's Change
 Log). The git log shows the plan and all specifications committed before the outcome was unlocked: run
-`git log --format='%h %ad %s' --date=iso`, or see the unlock commit [c95a1ee](https://github.com/pruthvinathJV/kard-ds-takehome/commit/c95a1ee) and the single Phase 6 run [9455fe3](https://github.com/pruthvinathJV/kard-ds-takehome/commit/9455fe3).
+`git log --format='%h %ad %s' --date=iso`, or see the unlock commit [33e0404](https://github.com/pruthvinathJV/kard-ds-takehome/commit/33e0404) and the single Phase 6 run [261168a](https://github.com/pruthvinathJV/kard-ds-takehome/commit/261168a).
 
 ## Hunch log
 
