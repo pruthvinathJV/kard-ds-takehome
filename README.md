@@ -1,5 +1,7 @@
 # Effect of Ad Exposure on 7-Day App Sessions
 
+Repository: https://github.com/pruthvinathJV/kard-ds-takehome
+
 A two-week paid campaign (Feb 1 to 14, 2026) showed ads to a non-randomly selected group of existing users. Targeting
 favored users with higher prior engagement and recent activity spikes, so a simple exposed vs unexposed comparison is
 biased. Following a pre-registered plan, we estimate the average effect on the treated (ATT) by comparing exposed users
@@ -16,7 +18,7 @@ gained more than the bottom tercile (+1.7 sessions, Holm p 0.015); in percentage
 |---|---|
 | `memo/memo_marketing.pdf` | 1 to 2 page memo for marketing: answer, confidence, recommendation |
 | `memo/technical_report.pdf` | Full technical report |
-| `notebooks/analysis.html` | Executed notebook, organized by phase, with key tables and figures |
+| `notebooks/analysis.ipynb` | Executed notebook, organized by phase, with key tables and figures (renders on GitHub) |
 | `00_pre_analysis_plan_2026-12-04.md` | The signed pre-analysis plan, gates, and dated Change Log |
 | `reports/hunch_log.md` | Final verdicts for hunches H1 to H14, each with its key number and source file |
 | `reports/posthoc_disclosures.md` | Items added after the results (labeled post hoc): bootstrap stability and its effect on the Phase 8 tests |
@@ -43,21 +45,23 @@ src/
   run_phase1.py ... run_phase8.py     one script per phase; each writes outputs/phaseN/ and reports/
   posthoc_disclosures.py              post-hoc disclosure tables (not pre-registered)
   test_*.py                           tests (plain python)
-data/derived/                         activity_pre.csv (days -28 to -1), features.csv, design_phase4.csv
-outputs/phase1 ... phase8/            tables (CSV, JSON) and figures (PNG) per phase
-outputs/phase6_dryrun*/               Phase 6 dry runs on the placebo outcome (pre-unlock checks)
+data/derived/                         built by the pipeline (not stored): activity_pre.csv, features.csv, design_phase4.csv
+outputs/phase1 ... phase8/            built by the pipeline (not stored): tables (CSV, JSON) and figures (PNG) per phase
+outputs/phase6_dryrun*/               built by the optional dry runs (not stored): Phase 6 on the placebo outcome
 outputs/memo/                         memo charts
 outputs/posthoc/                      post-hoc disclosure tables
 reports/                              gate reports, hunch log, checksum proof
-notebooks/analysis.ipynb, analysis.html   executed notebook
+notebooks/analysis.ipynb              executed notebook
 memo/                                 marketing memo and technical report
 ```
 
 ## How to reproduce
 
-Python 3.14.7. From the project root:
+Python 3.14.7. Clone the repository, then run everything from the project root:
 
 ```
+git clone https://github.com/pruthvinathJV/kard-ds-takehome.git
+cd kard-ds-takehome
 python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
@@ -101,7 +105,9 @@ Notebook (kernel registered inside the virtual environment):
 .venv/bin/jupyter nbconvert --to html notebooks/analysis.ipynb
 ```
 
-`FULL_RERUN = False` (default) loads saved outputs and recomputes key estimates in memory without writing files;
+The repository stores code, data, reports and the executed notebook, but not `outputs/` (except the two memo charts)
+or `data/derived/`: the phase scripts regenerate both. On a fresh clone, run the phase scripts above before executing
+the notebook, or set `FULL_RERUN = True`. `FULL_RERUN = False` (default) loads saved outputs and recomputes key estimates in memory without writing files;
 `FULL_RERUN = True` (or the environment variable `FULL_RERUN=1`) reruns every phase script and overwrites `outputs/`
 and `reports/`.
 
@@ -110,7 +116,8 @@ and `reports/`.
 Design before outcome was enforced in code: `data.load_activity_full()` raised an error while `config.OUTCOME_UNLOCKED`
 was False, and Phases 1 to 5 read only days -28 to -1. The flag in `src/config.py` is now **True**: it was switched
 after the Phase 5 gate, the Phase 6 dry run, and the pre-unlock review were approved (dated entry in the plan's Change
-Log). The git log shows the plan and all specifications committed before the outcome was unlocked.
+Log). The git log shows the plan and all specifications committed before the outcome was unlocked: run
+`git log --format='%h %ad %s' --date=iso`, or see the unlock commit [c95a1ee](https://github.com/pruthvinathJV/kard-ds-takehome/commit/c95a1ee) and the single Phase 6 run [9455fe3](https://github.com/pruthvinathJV/kard-ds-takehome/commit/9455fe3).
 
 ## Hunch log
 

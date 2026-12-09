@@ -1,6 +1,7 @@
 # Technical Report: Causal Effect of Ad Exposure on 7-Day App Sessions
 
 - **Status:** Final, 2026-12-08. Every phase passed internal review. Post-hoc items are labeled as such and collected in `reports/posthoc_disclosures.md`.
+- **Repository:** https://github.com/pruthvinathJV/kard-ds-takehome (code, data, notebook, every phase report, and the commit history).
 - **Sources:** pre-analysis plan `00_pre_analysis_plan_2026-12-04.md` (Sections 1 to 15, including the Change Log), phase reports in `reports/`, outputs in `outputs/`. Every number below is copied from those reports.
 
 ---
@@ -85,7 +86,7 @@
 - **Outcome lock:** Phases 1 to 5 read only a derived pre-period file (days -28 to -1); the loader for day 0 onward raises an error while `OUTCOME_UNLOCKED` is False. Before Phase 6, the loader also checks that the raw file's days -28 to -1 match the derived file exactly.
 - **Change Log:** every change after sign-off is dated with a reason. Key entries: spike start day and SMD definitions (before Phase 2); tied-knot spline rule; full placebo specification (before Phase 5); estimator implementation, agreement tests, materiality rule, interpretation rules, and DiD on the trimmed population (before unlock); plan Section 15 fixing every Phase 7 and 8 choice (before unlock); Phase 7 clarifications (after the Phase 6 run, before any Phase 7 result); a wording-only report correction with all 71 CSV and JSON outputs byte-identical (`reports/d1_checksum_proof.md`).
 - **Pre-unlock dry run:** the Phase 6 script, run on the placebo outcome, reproduced every Phase 5 number exactly. In internal review, the real-mode script run on a synthetic stand-in file with a planted +3.0 effect returned +2.772 (95% CI +2.412 to +3.135).
-- **Unlock timeline:** project owner approval and unlock recorded at **15:23 PST on 2026-12-08 (commit c95a1ee)**; Phase 6 real mode **ran once** with the reviewed script **(commit 9455fe3)**.
+- **Unlock timeline:** project owner approval and unlock recorded at **15:23 PST on 2026-12-08 (commit [c95a1ee](https://github.com/pruthvinathJV/kard-ds-takehome/commit/c95a1ee))**; Phase 6 real mode **ran once** with the reviewed script **(commit [9455fe3](https://github.com/pruthvinathJV/kard-ds-takehome/commit/9455fe3))**. The full timeline is in the repository history (`git log --format='%h %ad %s' --date=iso`): the signed plan and every specification precede the unlock commit.
 - **Internal review:** each phase passed an internal review before the next began, including independent recomputation of reported numbers, file-access tracing of the outcome lock, and byte-identical reruns.
 
 ---
@@ -238,6 +239,7 @@
 ## 14. Reproducibility
 
 - **Environment:** Python 3.14 virtual environment (`.venv`); pinned packages in `requirements.txt` (including pandas 3.1.2, numpy 2.5.5, statsmodels 0.15.0, patsy 1.0.3, scipy 1.18.1, matplotlib 3.11.2, PySensemakr 0.0.8). Constants in `src/config.py`: seed 20261208, 1,000 bootstrap replicates, 200 permutations.
+- **Get the code:** `git clone https://github.com/pruthvinathJV/kard-ds-takehome.git`, then `cd kard-ds-takehome`, create the environment (`python3.14 -m venv .venv` and `.venv/bin/pip install -r requirements.txt`).
 - **Run order** (from the project root):
 
 ```
@@ -253,7 +255,7 @@
 ```
 
 - **Tests:** `src/test_diagnostics.py`, `src/test_estimators.py`, `src/test_features.py`, `src/test_phase6.py`, `src/test_phase7_8.py` (run as modules, for example `.venv/bin/python -m src.test_estimators`).
-- **Outputs:** each phase writes `outputs/phaseN/` and `reports/phaseN_*.md`; runtime logs are machine-dependent and excluded from byte-identity checks.
+- **Outputs:** each phase writes `outputs/phaseN/` and `reports/phaseN_*.md`; runtime logs are machine-dependent and excluded from byte-identity checks. The repository stores the reports but not `outputs/` (except `outputs/memo/`), so figure paths cited above exist after running the scripts.
 - **Post-hoc script:** `.venv/bin/python -m src.posthoc_disclosures` writes `reports/posthoc_disclosures.md` and `outputs/posthoc/`.
 - **Notebook:** `notebooks/analysis.ipynb` (exported to `notebooks/analysis.html`), organized by phase. By default it loads saved outputs; set `FULL_RERUN = True` to recompute everything.
 - **Package note:** PySensemakr 0.0.8's benchmark helper and contour plot fail under pandas 3. The analysis uses the package's own `partial_r2` in manual mode, validated against the published Darfur example (12 of 12 values within 5e-5).
