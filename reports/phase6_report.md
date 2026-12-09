@@ -82,13 +82,20 @@ No disagreement is material, so the investigation diagnostics were not triggered
 The incremental-sessions interval scales the ATT interval by the fixed included count. Figure:
 `outputs/phase6/observed_vs_counterfactual.png`.
 
+**Re-trimming inside the bootstrap (Change Log 15.1 clarification (5)).** Each replicate refits e(x) and reapplies the
+common-support rule, so the number of exposed users trimmed varies across replicates: minimum 0, median
+18, maximum 124 (full sample: 8). Correlation of the trimmed count with the replicate's
+observed mean: -0.47; with the replicate's ATT: -0.13. The variation mainly widens the
+observed-mean and counterfactual-mean intervals; the pre-registered intervals above include it and are not altered.
+
 ## Files
 
 `outputs/phase6/`: reconciliation.csv, agreement.csv, lifts.json, bootstrap.csv, matching.json,
 reconciliation.png, observed_vs_counterfactual.png, runtime_log.json (wall-clock, machine-dependent).
 
 Interpretation rules (plan Change Log, fixed before unlock): the with-score AIPW ATT is the primary result; the
-without-score ATT (Phase 7) is an upper reference; the DiD estimates are supporting context with the pre-trend caveat;
+without-score ATT (Phase 7) is an alternative estimate, not a guaranteed upper bound (Change Log correction to
+interpretation rule 2); the DiD estimates are supporting context with the pre-trend caveat;
 the primary interval, not only gate results, is what gets cited.
 
 Primary estimator and all specifications were fixed before the outcome was accessed (see plan Change Log).

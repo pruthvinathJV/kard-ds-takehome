@@ -82,6 +82,12 @@ No disagreement is material, so the investigation diagnostics were not triggered
 The incremental-sessions interval scales the ATT interval by the fixed included count. Figure:
 `outputs/phase6_dryrun/observed_vs_counterfactual.png`.
 
+**Re-trimming inside the bootstrap (Change Log 15.1 clarification (5)).** Each replicate refits e(x) and reapplies the
+common-support rule, so the number of exposed users trimmed varies across replicates: minimum 0, median
+10, maximum 91 (full sample: 9). Correlation of the trimmed count with the replicate's
+observed mean: -0.29; with the replicate's ATT: +0.05. The variation mainly widens the
+observed-mean and counterfactual-mean intervals; the pre-registered intervals above include it and are not altered.
+
 ## 7. Dry-run check: reproduction of Phase 5
 
 Every placebo number from the same estimation code, compared with `outputs/phase5/placebo_results.csv` (with-score
@@ -104,7 +110,8 @@ version). Largest absolute difference across estimates and interval bounds: 0.0e
 reconciliation.png, observed_vs_counterfactual.png, runtime_log.json (wall-clock, machine-dependent).
 
 Interpretation rules (plan Change Log, fixed before unlock): the with-score AIPW ATT is the primary result; the
-without-score ATT (Phase 7) is an upper reference; the DiD estimates are supporting context with the pre-trend caveat;
+without-score ATT (Phase 7) is an alternative estimate, not a guaranteed upper bound (Change Log correction to
+interpretation rule 2); the DiD estimates are supporting context with the pre-trend caveat;
 the primary interval, not only gate results, is what gets cited.
 
 No real outcome (day 0 onward) has been accessed.

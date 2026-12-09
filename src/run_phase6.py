@@ -300,6 +300,15 @@ def reconciliation(res: dict, inp: dict, placebo: pd.DataFrame | None) -> pd.Dat
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
+def retrim_stats(boot: pd.DataFrame, n_exposed: int) -> dict:
+    """Exposed users re-trimmed per bootstrap replicate (common-support rule reapplied each time)."""
+    b = boot[boot["failed"] == 0]
+    trimmed = n_exposed - b["n_exposed_kept"].astype(int)
+    return {"min": int(trimmed.min()), "median": float(trimmed.median()), "max": int(trimmed.max()),
+            "corr_obs": float(np.corrcoef(trimmed, b["mean_y_exposed_kept"])[0, 1]),
+            "corr_att": float(np.corrcoef(trimmed, b["aipw_att"])[0, 1])}
+
+
 def diagnostics_section(diag: dict | None, n_mat: int, forced: bool) -> str:
     """Report text for the investigation diagnostics (Section 5a)."""
     if diag is None:
@@ -357,6 +366,7 @@ def write_report(path: Path, out: Path, inp: dict, res: dict, gates: dict, recon
                        )[["comparison", "difference", "ci_95", "test", "result", "material"]]
     n_dis = int((ag["result"] == "disagree").sum())
     n_mat = int((ag["material"] == "yes").sum())
+    rt = retrim_stats(res["boot"], res["n_exposed"])
     diag_text = diagnostics_section(diag, n_mat, forced)
     unit = "sessions per included exposed user over the 7-day window"
     placebo_did = pd.read_csv(PHASE5_RESULTS)
@@ -433,6 +443,12 @@ triggers the three pre-set diagnostics (Section 5a). The primary estimator is no
 
 The incremental-sessions interval scales the ATT interval by the fixed included count. Figure:
 `{(out / 'observed_vs_counterfactual.png').relative_to(config.ROOT)}`.
+
+**Re-trimming inside the bootstrap (Change Log 15.1 clarification (5)).** Each replicate refits e(x) and reapplies the
+common-support rule, so the number of exposed users trimmed varies across replicates: minimum {rt['min']}, median
+{rt['median']:.0f}, maximum {rt['max']} (full sample: {res['n_trimmed_att']}). Correlation of the trimmed count with the replicate's
+observed mean: {rt['corr_obs']:+.2f}; with the replicate's ATT: {rt['corr_att']:+.2f}. The variation mainly widens the
+observed-mean and counterfactual-mean intervals; the pre-registered intervals above include it and are not altered.
 """
     if repro is not None:
         text += f"""
@@ -459,7 +475,8 @@ counterfactual mean should not change. Largest absolute recovered minus expected
 {"diagnostic_capped.csv, diagnostic_bins.csv, diagnostic_squared.csv, " if diag is not None else ""}reconciliation.png, observed_vs_counterfactual.png, runtime_log.json (wall-clock, machine-dependent).
 
 Interpretation rules (plan Change Log, fixed before unlock): the with-score AIPW ATT is the primary result; the
-without-score ATT (Phase 7) is an upper reference; the DiD estimates are supporting context with the pre-trend caveat;
+without-score ATT (Phase 7) is an alternative estimate, not a guaranteed upper bound (Change Log correction to
+interpretation rule 2); the DiD estimates are supporting context with the pre-trend caveat;
 the primary interval, not only gate results, is what gets cited.
 
 {REAL_MODE_LINE if real else DRYRUN_LINE}

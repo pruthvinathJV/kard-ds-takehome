@@ -120,7 +120,7 @@ Matching: 2,817 of 2,817 matched; 0 unmatched because of the caliper.
 - Two readings of that, which pre-period data cannot separate: (a) the score is a long-run engagement measure that the
   14-day placebo activity window captures only partly, in which case adjusting for it is correct; (b) the score was computed
   after day -14 and partly contains the placebo-outcome period (days -14 to -8), in which case the with-score placebo is
-  optimistic. Under (b) the without-score version is the conservative check: its ATT estimates are +0.689 (AIPW)
+  optimistic. Under (b) the without-score version is an alternative check (not a guaranteed bound; Change Log correction to interpretation rule 2): its ATT estimates are +0.689 (AIPW)
   to +0.746 (largest), all inside the threshold. Phase 3 found the score tracks long-run activity more
   than the recent burst (reading a). The real-outcome analogue of (b), a score computed after day 0, is the Phase 7
   without-score run.
@@ -162,7 +162,9 @@ model (spline knots recomputed) and of the outcome models, trimming and weights 
 version, seed 20261208, replicate seeds from `SeedSequence(seed).spawn(n)` (results do not depend on the number of
 workers). Wall-clock runtime is machine-dependent, so it is written to `outputs/phase5/runtime_log.json` rather than
 to this report (keeps the report byte-reproducible).
-Failed replicates: 0 and 0. Each replicate also records the counterfactual mean for
+Failed replicates: 0 and 0. Re-trimming (Change Log 15.1 clarification (5)): each
+replicate reapplies the common-support rule, so the exposed users trimmed per replicate range from 0 to 91
+(median 10; with-score version); this mainly widens observed-mean intervals. Each replicate also records the counterfactual mean for
 included exposed users (mean Y among them minus the AIPW ATT), the relative lift, the paired differences AIPW minus IPW
 and AIPW minus regression adjustment, and both DiD estimates, so Phase 6 takes every derived CI from the same
 replicates (Change Log, estimator agreement and relative lift). Matching uses Abadie-Imbens SEs, not the bootstrap

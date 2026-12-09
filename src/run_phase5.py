@@ -305,7 +305,7 @@ Matching: {m_wo['n_matched']:,} of {m_wo['n_eligible']:,} matched; {m_wo['n_unma
 - Two readings of that, which pre-period data cannot separate: (a) the score is a long-run engagement measure that the
   14-day placebo activity window captures only partly, in which case adjusting for it is correct; (b) the score was computed
   after day -14 and partly contains the placebo-outcome period (days -14 to -8), in which case the with-score placebo is
-  optimistic. Under (b) the without-score version is the conservative check: its ATT estimates are {wo.loc['aipw_att', 'estimate']:+.3f} (AIPW)
+  optimistic. Under (b) the without-score version is an alternative check (not a guaranteed bound; Change Log correction to interpretation rule 2): its ATT estimates are {wo.loc['aipw_att', 'estimate']:+.3f} (AIPW)
   to {max(wo.loc[k, 'estimate'] for k in gated):+.3f} (largest), all inside the threshold. Phase 3 found the score tracks long-run activity more
   than the recent burst (reading a). The real-outcome analogue of (b), a score computed after day 0, is the Phase 7
   without-score run.
@@ -330,7 +330,9 @@ model (spline knots recomputed) and of the outcome models, trimming and weights 
 version, seed {config.SEED}, replicate seeds from `SeedSequence(seed).spawn(n)` (results do not depend on the number of
 workers). Wall-clock runtime is machine-dependent, so it is written to `outputs/phase5/runtime_log.json` rather than
 to this report (keeps the report byte-reproducible).
-Failed replicates: {boot_fail['with score']} and {boot_fail['without score']}. Each replicate also records the counterfactual mean for
+Failed replicates: {boot_fail['with score']} and {boot_fail['without score']}. Re-trimming (Change Log 15.1 clarification (5)): each
+replicate reapplies the common-support rule, so the exposed users trimmed per replicate range from {ctx['retrim']['min']} to {ctx['retrim']['max']}
+(median {ctx['retrim']['median']:.0f}; with-score version); this mainly widens observed-mean intervals. Each replicate also records the counterfactual mean for
 included exposed users (mean Y among them minus the AIPW ATT), the relative lift, the paired differences AIPW minus IPW
 and AIPW minus regression adjustment, and both DiD estimates, so Phase 6 takes every derived CI from the same
 replicates (Change Log, estimator agreement and relative lift). Matching uses Abadie-Imbens SEs, not the bootstrap
@@ -421,6 +423,9 @@ def main() -> None:
         runtime[v["label"]] = rt
         boot_fail[v["label"]] = int(boot["failed"].sum())
         boot.to_csv(OUT / f"bootstrap_{v['label'].replace(' ', '_')}.csv", index=False)
+        if v["role"] == "gate":
+            tr = int((t == 1).sum()) - boot.loc[boot["failed"] == 0, "n_exposed_kept"].astype(int)
+            retrim = {"min": int(tr.min()), "median": float(tr.median()), "max": int(tr.max())}
         print(f"  {v['label']}: AIPW {r['aipw_att']:+.3f}, bootstrap {rt:.1f} s")
     results = pd.concat(results, ignore_index=True)
     did_cmp = pd.concat(did_cmp, ignore_index=True)
@@ -466,6 +471,7 @@ def main() -> None:
            "sd_exposed": sd_exposed, "phase4_pass": phase4_pass, "match": match, "runtime": runtime,
            "boot_failures": boot_fail, "firewall": pi["firewall"], "windows": window_table(),
            "placebo_dependent": placebo_dependent, "linear_feats": linear, "score_smd": score_smd, "did_cmp": did_cmp,
+           "retrim": retrim,
            "trend_exposed": float(trend.loc[1, "baseline_trend_per_week"]),
            "trend_unexposed": float(trend.loc[0, "baseline_trend_per_week"])}
     write_report(ctx)

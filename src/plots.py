@@ -519,12 +519,141 @@ def observed_vs_counterfactual(obs: float, obs_ci: tuple[float, float], cf: floa
         ax.scatter([v], [y], s=80, facecolor=face, edgecolor=COLORS[1], linewidth=1.8, zorder=3)
         ax.text(ci[1], y, f"  {v:.2f} ({ci[0]:.2f} to {ci[1]:.2f})", va="center", fontsize=9, color=INK)
     ax.set_yticks([1, 0], [r[0] for r in rows])
-    lo = min(obs_ci[0], cf_ci[0])
     hi = max(obs_ci[1], cf_ci[1])
-    pad = (hi - lo) * 0.6 + 0.05
-    ax.set_xlim(lo - pad * 0.3, hi + pad)
+    ax.set_xlim(0, hi * 1.35)          # zero baseline, so the visual gap is the effect on its true scale
     ax.set_ylim(-0.6, 1.6)
     ax.set_xlabel(xlabel)
     ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Phase 7 figures
+# ---------------------------------------------------------------------------
+def robustness_forest(table: pd.DataFrame, primary: float, title: str, xlabel: str, path: Path) -> None:
+    """Variants with CIs grouped by type; primary highlighted; vertical lines at the primary estimate and at 0.
+
+    Gated variants are filled, ungated ones hollow. table columns: group, variant, key, estimate, ci_lo, ci_hi, gate.
+    """
+    groups = list(dict.fromkeys(table["group"]))
+    entries = []
+    for g in groups:
+        entries.append(("header", g, None))
+        for r in table[table["group"] == g].itertuples():
+            entries.append(("row", r.variant, r))
+    n = len(entries)
+    fig, ax = plt.subplots(figsize=(10.5, 0.36 * n + 1.8))
+    ax.axvline(0, color="#BBBBBB", linewidth=1)
+    ax.axvline(primary, color=COLORS[1], linestyle="--", linewidth=1.2, zorder=1)
+    yt, yl = [], []
+    for i, (kind, label, r) in enumerate(entries):
+        y = n - 1 - i
+        if kind == "header":
+            ax.text(0.0, y, label.upper(), transform=ax.get_yaxis_transform(), fontsize=8.5, color="#555555",
+                    fontweight="bold", va="center", ha="left")
+            continue
+        is_primary = r.key == "primary"
+        gated = r.gate in ("PASS", "FAIL")
+        color = COLORS[1] if is_primary else (INK if gated else MUTED)
+        ax.hlines(y, r.ci_lo, r.ci_hi, color=color, linewidth=2.4 if is_primary else 1.5)
+        ax.scatter([r.estimate], [y], s=80 if is_primary else 40, facecolor=color if (gated or is_primary) else "white",
+                   edgecolor=color, linewidth=1.4, zorder=3)
+        ax.text(r.ci_hi, y, f"  {r.estimate:+.2f}", va="center", fontsize=8, color=INK)
+        yt.append(y)
+        yl.append(label)
+    ax.set_yticks(yt, yl, fontsize=8.5)
+    ax.set_ylim(-0.7, n - 0.3)
+    ax.set_xlabel(xlabel)
+    ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+    ax.text(primary, n - 0.4, f" primary {primary:+.3f}", color=COLORS[1], fontsize=8.5, va="bottom")
+    ax.scatter([], [], s=40, color=INK, label="Gated variant (filled)")
+    ax.scatter([], [], s=40, facecolor="white", edgecolor=MUTED, label="Not gated (hollow)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), ncol=2, fontsize=8.5)
+    save(fig, path)
+
+
+def sensitivity_contour(gx: np.ndarray, gy: np.ndarray, Z: np.ndarray, estimate: float, points: list, title: str,
+                        path: Path) -> None:
+    """Contours of the bias-adjusted estimate over confounder partial R2 with exposure (x) and outcome (y)."""
+    fig, ax = plt.subplots(figsize=(7.6, 6.2))
+    levels = np.linspace(np.nanmin(Z), np.nanmax(Z), 9)
+    cs = ax.contour(gx, gy, Z, levels=levels, colors=MUTED, linewidths=0.9)
+    ax.clabel(cs, fmt="%.2f", fontsize=8)
+    if np.nanmin(Z) < 0 < np.nanmax(Z):
+        ax.contour(gx, gy, Z, levels=[0], colors=[COLORS[1]], linewidths=2, linestyles="--")
+    ax.scatter([0], [0], marker="^", s=70, color=INK, zorder=4)
+    ax.annotate(f"Unadjusted {estimate:+.2f}", (0, 0), textcoords="offset points", xytext=(70, 12), fontsize=8.5,
+                arrowprops={"arrowstyle": "-", "color": MUTED, "linewidth": 0.8})
+    small = [pt for pt in points if "score" not in pt[0]]
+    for label, x, y, adj in points:
+        ax.scatter([x], [y], s=36, color=COLORS[0] if "score" in label else INK, zorder=4)
+        if "score" in label:
+            ax.annotate(f"{label} ({adj:+.2f})", (x, y), textcoords="offset points", xytext=(5, 3), fontsize=8)
+    if small:   # weak benchmarks cluster at the origin: one combined label with a leader line
+        top = max(small, key=lambda pt: pt[2])
+        ax.annotate(f"pre7 1x to 3x ({small[0][3]:+.2f} to {small[-1][3]:+.2f})", (top[1], top[2]),
+                    textcoords="offset points", xytext=(40, 28), fontsize=8,
+                    arrowprops={"arrowstyle": "-", "color": MUTED, "linewidth": 0.8})
+    ax.set_xlabel("Partial R2 of the confounder with exposure")
+    ax.set_ylabel("Partial R2 of the confounder with the outcome")
+    ax.set_title(title, fontsize=10.5)
+    save(fig, path)
+
+
+def daily_effect_curve(daily: pd.DataFrame, title: str, path: Path, primary_window: tuple, persistence_window: tuple) -> None:
+    """Daily ATT with bootstrap CI band; primary and persistence windows shaded."""
+    fig, ax = plt.subplots(figsize=(8.5, 4.4))
+    for (lo, hi), label in [(primary_window, "primary window"), (persistence_window, "persistence window")]:
+        ax.axvspan(lo - 0.5, hi + 0.5, color="#F2F2F2" if label == "primary window" else "#F8F8F8", zorder=0)
+        ax.text((lo + hi) / 2, 0.97, label, transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=8.5,
+                color="#555555")
+    ax.axhline(0, color="#BBBBBB", linewidth=1)
+    ax.fill_between(daily["day"], daily["ci_lo"], daily["ci_hi"], color=COLORS[1], alpha=0.18, linewidth=0)
+    ax.plot(daily["day"], daily["estimate"], color=COLORS[1], marker="o", markersize=4)
+    ax.set_xlabel("Day relative to exposure (days)")
+    ax.set_ylabel("AIPW ATT, sessions per day (95% CI)")
+    ax.set_title(title)
+    save(fig, path)
+
+
+# ---------------------------------------------------------------------------
+# Phase 8 figure
+# ---------------------------------------------------------------------------
+def segment_forest(seg: pd.DataFrame, overall: float, title: str, path: Path) -> None:
+    """Segment ATTs with CIs, grouped by segmentation; dashed reference line at the overall ATT."""
+    groups = [("Engagement tier", ["eng_low", "eng_mid", "eng_high"]), ("Spike", ["spike_low", "spike_high"]),
+              ("Exposure week", ["week_early", "week_late"])]
+    s = seg.set_index("segment")
+    entries = []
+    for g, keys in groups:
+        entries.append(("header", g, None))
+        entries += [("row", k, s.loc[k]) for k in keys if k in s.index]
+    n = len(entries)
+    fig, ax = plt.subplots(figsize=(9.5, 0.45 * n + 1.8))
+    ax.axvline(0, color="#BBBBBB", linewidth=1)
+    ax.axvline(overall, color=COLORS[1], linestyle="--", linewidth=1.2)
+    yt, yl = [], []
+    for i, (kind, key, r) in enumerate(entries):
+        y = n - 1 - i
+        if kind == "header":
+            ax.text(0.0, y, key.upper(), transform=ax.get_yaxis_transform(), fontsize=8.5, color="#555555",
+                    fontweight="bold", va="center")
+            continue
+        descriptive = "descriptive" in r["label"]
+        color = MUTED if descriptive else INK
+        if pd.notna(r["att"]):
+            ax.hlines(y, r["ci_lo"], r["ci_hi"], color=color, linewidth=1.8)
+            ax.scatter([r["att"]], [y], s=50, facecolor="white" if descriptive else color, edgecolor=color,
+                       linewidth=1.5, zorder=3)
+            ax.text(r["ci_hi"], y, f"  {r['att']:+.2f} (ESS {r['control_ess']:.0f})", va="center", fontsize=8.5)
+        yt.append(y)
+        yl.append(r["label"])
+    ax.set_yticks(yt, yl, fontsize=9)
+    ax.set_ylim(-0.7, n - 0.3)
+    ax.text(overall, n - 0.45, f" overall {overall:+.3f}", color=COLORS[1], fontsize=8.5, va="bottom")
+    ax.set_xlabel("AIPW ATT, sessions per included exposed user, days 0 to +6 (95% CI)")
+    ax.set_title(title, fontsize=10.5)
     ax.grid(axis="y", visible=False)
     save(fig, path)
