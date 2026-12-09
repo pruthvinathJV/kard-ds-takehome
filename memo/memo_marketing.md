@@ -18,11 +18,11 @@
 
 <img src="../outputs/memo/memo_naive_vs_true.png" style="width:74%">
 
-- **The simple comparison is misleading.** Exposed users had 10.3 more sessions than unexposed users. But the campaign targeted people who were already heavy users and had just had a busy few days, so they would have used the app more anyway. Comparing each exposed user with unexposed users who had the same past behavior gives 3.9. **The simple comparison overstated the effect about 2.6 times.**
+- **The simple comparison is misleading.** Exposed users had 10.3 more sessions than unexposed users, but the campaign targeted people who were already heavy users and had just had a busy few days. Comparing each exposed user with unexposed users who had the same past behavior gives 3.9: **the simple comparison overstated the effect about 2.6 times.**
 - **A test where we knew the answer.** We ran the same comparison on a two-week period *before any ad ran*, where the true effect must be zero. The simple comparison already showed a 6-session "effect" (+6.0), which is pure selection. Our method found essentially nothing (-0.1, range -0.5 to +0.3).
 - **Every method agrees.** Four different ways of adjusting for who was targeted all land between +3.8 and +4.0 sessions.
-- **Stress tests.** We re-ran the analysis more than a dozen planned ways: dropping the day of exposure, capping the heaviest users, changing the statistical model, removing groups of inputs, excluding users with unreliable signup dates, and setting aside hard-to-compare users. Every version stays positive, between +3.6 and +4.1 sessions.
-- **Hidden factors.** Ads were not assigned at random, so a factor we did not measure could in principle explain part of the result. In a simpler check model (which shows +3.6), a hidden factor as strong as the engagement score, the biggest measured difference between targeted and untargeted users, would still leave at least +3.0. Even one three times as strong leaves about +2.6.
+- **Stress tests.** More than a dozen planned re-runs (dropping the day of exposure, capping the heaviest users, changing the model, removing groups of inputs, setting aside hard-to-compare users) all stay between +3.6 and +4.1 sessions.
+- **Hidden factors.** Ads were not assigned at random, so an unmeasured factor could explain part of the result. In a simpler check model (+3.6), a hidden factor as strong as the engagement score, the biggest measured difference between targeted and untargeted users, would leave about +3.3; one three times as strong would still leave about +2.6.
 
 ## Targeting insight
 
@@ -37,20 +37,20 @@
 
 ## What we can't tell you
 
-- **Return on investment.** There is no cost data, so we cannot say whether the campaign paid for itself.
-- **Feature adoption.** We measured app sessions, not whether people used the new feature the campaign promoted.
-- **Dose.** We do not know how many ads each person saw, so we cannot say whether more ads mean more effect.
-- **Proof from a randomized test.** This is an observational analysis. It holds up under every stress test, but only a randomized holdout can rule out hidden factors entirely.
-- **Effects beyond two weeks.** Our data end 14 days after exposure.
+- **Return on investment:** there is no cost data.
+- **Feature adoption:** we measured app sessions, not use of the promoted feature.
+- **Dose:** we do not know how many ads each person saw.
+- **Certainty of a randomized test:** this is observational; only a randomized holdout rules out hidden factors entirely.
+- **Effects beyond two weeks:** our data end 14 days after exposure.
 
 ## Recommendations
 
-1. **Build a randomized holdout into every future campaign.** Randomly withhold the ad from a small share of eligible users. This measures the lift directly, with no statistical assumptions, and makes return on investment easy to compute.
-2. **Compute cost per extra session now.** Cost per extra session = campaign spend ÷ 11,022 (range about 9,700 to 12,300). For a single group: cost to reach one user ÷ extra sessions per user (bottom third 2.5, top third 4.2; newly reached users about 3.2). Compare the result with what a session is worth to the business.
+1. **Build a randomized holdout into every future campaign.** Withholding the ad from a small random share of eligible users measures the lift directly and makes return on investment easy to compute.
+2. **Compute cost per extra session now:** campaign spend ÷ 11,022. For one group: cost to reach a user ÷ extra sessions per user (bottom third 2.5, top third 4.2, newly reached users about 3.2). Compare with what a session is worth.
 3. **Choose targeting on cost per extra session, not on engagement alone.** Engaged users add more sessions per person; lighter users grow more relative to their usual use. Test lighter users with a holdout before scaling.
 4. **Track the right outcomes.** Log ad impressions per user with timestamps, and measure adoption of the promoted feature directly.
 5. **Plan around the fade.** If the goal is lasting engagement, test a follow-up touchpoint in the second week, measured with a holdout.
 
 ## How we did it
 
-We compared each exposed user with unexposed users who had the same app activity over the four weeks before, the same recent burst of activity, the same engagement score, device, and country. We combined two adjustments (weighting the comparison group to match the exposed group, and a model of expected sessions) in a "doubly robust" method that stays accurate if either adjustment is right. The full plan, including every check and pass mark, was written down and signed off before we looked at results, and the post-ad data stayed locked until the comparison had passed its checks. Details are in the technical report; the code and full analysis are at https://github.com/pruthvinathJV/kard-ds-takehome.
+We compared each exposed user with unexposed users who had the same app activity over the four weeks before, the same recent burst of activity, the same engagement score, device, and country. We combined two adjustments (weighting the comparison group to match the exposed group, and a model of expected sessions) in a "doubly robust" method that stays accurate if either adjustment is right. The plan, including every check and pass mark, was signed off before the main results were computed (an early look at the simple comparison is disclosed in it), and the post-ad data stayed locked in code until the comparison had passed its checks. Details are in the technical report; the code and full analysis are at https://github.com/pruthvinathJV/kard-ds-takehome.

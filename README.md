@@ -38,7 +38,9 @@ Scripts write `outputs/` (not stored in the repo) and `reports/`. Run them befor
 
 The plan was signed and committed before any outcome analysis. The outcome data stayed locked in code until commit
 [33e0404](https://github.com/pruthvinathJV/kard-ds-takehome/commit/33e0404), and Phase 6 ran once
-([261168a](https://github.com/pruthvinathJV/kard-ds-takehome/commit/261168a)). Check with `git log`.
+([261168a](https://github.com/pruthvinathJV/kard-ds-takehome/commit/261168a)). Check with `git log`. Caveats: commit
+dates were recorded locally and pushed once, after the history was filtered to drop generated files, so they are
+self-reported. The Phase 7 and 8 specifications were fixed in text before the unlock; their code was written after.
 
 ## Layout
 
