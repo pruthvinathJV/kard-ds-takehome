@@ -222,6 +222,7 @@ def write_hunch_log(seg: pd.DataFrame, tests: pd.DataFrame, h9: str) -> None:
     prim = rec.loc["aipw_att", "estimate"]
     mat = json.loads((O / "phase7/phase7_summary.json").read_text())["permutation"]["threshold"]
     t = tests.set_index("test")
+    sg = seg.set_index("segment")
     wk = t.loc["Exposure week: early minus late"]
     eng = t.loc["Engagement tier: high minus low"]
 
@@ -237,7 +238,8 @@ def write_hunch_log(seg: pd.DataFrame, tests: pd.DataFrame, h9: str) -> None:
          "supported" if (ga["result"] == "PASS").all() else "rejected",
          f"index-day SMD {ga.iloc[0]['value']}; max daily share gap {ga.iloc[1]['value']}", "outputs/phase2/gate_a.csv"),
         ("H2", "Spike-driven regression to the mean biases the naive estimate and DiD",
-         "supported" if (did_fade and spike_material) else ("restated" if did_fade else "inconclusive"),
+         ("supported" if spike_material else "supported (DiD); immaterial for the AIPW estimate given level features")
+         if did_fade else "inconclusive",
          f"DiD: spike-anchored {rec.loc['did_spike', 'estimate']:+.3f} below and baseline-anchored "
          f"{rec.loc['did_baseline', 'estimate']:+.3f} above AIPW {prim:+.3f}, consistent with the spike's fade; adjusted "
          f"estimate: dropping the spike features moves the ATT by {chg('no_spike'):+.3f} "
@@ -252,9 +254,11 @@ def write_hunch_log(seg: pd.DataFrame, tests: pd.DataFrame, h9: str) -> None:
          f"winsorized change {chg('winsorized'):+.3f}, Poisson change {chg('poisson'):+.3f} (both below the 0.1 SD "
          f"materiality scale {mat:.3f}); top 1% hold {100 * p28['share_top1pct']:.1f}% of pre-period sessions",
          "outputs/phase7/robustness_variants.csv"),
-        ("H5", "Day-0 sessions partly precede the impression", "rejected" if h5 else "inconclusive",
+        ("H5", "Day-0 sessions partly precede the impression",
+         "restated: immaterial to the conclusion; timing within day 0 not observable" if h5 else "inconclusive",
          f"Y_sens (days +1 to +7) {rob.loc['y_sens', 'estimate']:+.3f} ({rob.loc['y_sens', 'ci_lo']:+.3f} to "
-         f"{rob.loc['y_sens', 'ci_hi']:+.3f}); daily ATT day 0 {daily.loc[0, 'estimate']:+.3f} vs day 1 {daily.loc[1, 'estimate']:+.3f}",
+         f"{rob.loc['y_sens', 'ci_hi']:+.3f}); daily ATT day 0 {daily.loc[0, 'estimate']:+.3f} vs day 1 "
+         f"{daily.loc[1, 'estimate']:+.3f} (a smooth decay, reassuring but not a test of within-day timing)",
          "outputs/phase7/robustness_variants.csv; outputs/phase7/persistence_daily.csv"),
         ("H6", "Dormant users are mostly unexposed", "restated",
          f"0 dormant users; pooled bottom decile of pre28 is {100 * dorm.loc[0, 'share_of_bottom_decile']:.1f}% unexposed; "
@@ -269,8 +273,11 @@ def write_hunch_log(seg: pd.DataFrame, tests: pd.DataFrame, h9: str) -> None:
          f"pre/post-signup session ratio {ps['ratio_primary']:.3f} (signup_date unreliable; truncation not supported); "
          f"excluding the {ps['n_affected_users']} affected users changes the ATT by {chg('exclude_presignup'):+.3f}",
          "outputs/phase1/presignup_summary.json; outputs/phase7/robustness_variants.csv"),
-        ("H9", "Targeting picked users with the smallest lift", h9,
-         f"engagement high minus low {eng['difference']:+.3f} sessions (Holm p {eng['p_holm']:.4f})",
+        ("H9", "Targeting picked users with the smallest lift", f"{h9} on the pre-specified absolute scale",
+         f"engagement high minus low {eng['difference']:+.3f} sessions (Holm p {eng['p_holm']:.4f}); on the descriptive "
+         f"relative scale the order reverses (low {100 * sg.loc['eng_low', 'rel_lift']:.1f}%, high "
+         f"{100 * sg.loc['eng_high', 'rel_lift']:.1f}%), and the tiers are not monotone (middle "
+         f"{sg.loc['eng_mid', 'att']:+.3f} vs high {sg.loc['eng_high', 'att']:+.3f}; middle tier descriptive)",
          "outputs/phase8/difference_tests.csv"),
         ("H10", "Unexposed index dates are tied to their own spike",
          "supported" if sp.loc[1, "spike_start_day"] == sp.loc[0, "spike_start_day"] else "rejected",
@@ -304,11 +311,14 @@ context: AIPW ATT {prim:+.3f} sessions (95% CI {p6['att_ci'][0]:+.3f} to {p6['at
 
 {md_table(tbl)}
 
-Mechanical rules used: H2 supported if the DiD estimates sit on either side of AIPW (spike-anchored below,
-baseline-anchored above, the fade pattern) and dropping the spike features moves the ATT by more than the 0.1 SD
-materiality scale; restated if only the DiD pattern holds; H4 rejected if the winsorized and Poisson estimates each move by less than the 0.1 SD materiality scale;
-H5 rejected if the Y_sens CI excludes zero; H9 and H14 follow the Phase 8 Holm-corrected tests (significant: supported
-or rejected by sign as pre-specified for H9; not significant: inconclusive).
+Verdict rules. These rules were set at Phase 8, after the Phase 7 and 8 results; they are not part of the
+pre-registered plan Section 15. H2 is supported if the DiD estimates sit on either side of AIPW (spike-anchored below,
+baseline-anchored above, the fade pattern); it is marked immaterial for the AIPW estimate if dropping the spike features
+moves the ATT by less than the 0.1 SD materiality scale. H4 is rejected if the winsorized and Poisson estimates each
+move by less than the 0.1 SD materiality scale. H5 is restated (immaterial to the conclusion) if the Y_sens CI excludes
+zero, because within-day timing is not observable. H9 and H14 follow the Phase 8 Holm-corrected tests on the
+pre-specified absolute scale (significant: supported or rejected by sign as pre-specified for H9; not significant:
+inconclusive).
 """
     HUNCH.write_text(text)
 
