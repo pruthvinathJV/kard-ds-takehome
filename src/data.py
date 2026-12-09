@@ -45,7 +45,12 @@ def build_activity_pre() -> pd.DataFrame:
 
 
 def load_activity_pre() -> pd.DataFrame:
-    """Pre-period activity, days -28 to -1. Columns: user_id, date, sessions, rel_day."""
+    """Pre-period activity, days -28 to -1. Columns: user_id, date, sessions, rel_day.
+
+    Built from the raw file on first use if the derived file does not exist yet (fresh checkout).
+    """
+    if not config.ACTIVITY_PRE.exists():
+        build_activity_pre()
     pre = pd.read_csv(config.ACTIVITY_PRE, parse_dates=["date"])
     if pre["rel_day"].max() > -1:
         raise ValueError("Pre-period file contains day 0 or later")
